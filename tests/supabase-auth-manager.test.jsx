@@ -93,9 +93,8 @@ test('login gate signs in with password and verifies the returned account', asyn
         offline: { showBanner() {} }
     };
     const manager = new SupabaseAuthManager(app);
-    const pending = manager.requireSession();
+    const pending = manager._showLoginGate();
 
-    await new Promise(resolve => setImmediate(resolve));
     document.getElementById('supabaseAuthEmail').value = user.email;
     document.getElementById('supabaseAuthPassword').value = 'correct-horse';
     document.getElementById('supabaseAuthForm').dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
