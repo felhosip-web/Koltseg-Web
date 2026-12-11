@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { JSDOM } from 'jsdom';
 import { SupabaseAuthManager } from '../js/supabase-auth-manager.js';
+import { CloudSync } from '../js/oop-core.js';
 
 function setupDom() {
     const dom = new JSDOM('<!doctype html><html><body></body></html>', {
@@ -108,4 +109,25 @@ test('login gate signs in with password and verifies the returned account', asyn
 
     await manager.dispose();
     dom.window.close();
+});
+
+test('CloudSync rejects anonymous sessions when production auth enforcement is enabled', async () => {
+    const anonymousCloud = {
+        config: { requireSupabaseAuth: true },
+        client: { auth: { getSession: async () => ({ data: { session: null }, error: null }) } }
+    };
+    await assert.rejects(
+        CloudSync.prototype.assertAuthenticated.call(anonymousCloud),
+        error => error.code === 'AUTH_REQUIRED'
+    );
+
+    const owner = { id: 'owner-1' };
+    const authenticatedCloud = {
+        config: { requireSupabaseAuth: true },
+        client: { auth: { getSession: async () => ({ data: { session: { user: owner } }, error: null }) } }
+    };
+    assert.deepEqual(
+        await CloudSync.prototype.assertAuthenticated.call(authenticatedCloud),
+        owner
+    );
 });
