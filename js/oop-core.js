@@ -1309,6 +1309,24 @@ export class CloudSync {
         this.init();
     }
 
+    async assertAuthenticated() {
+        if (!this.config.requireSupabaseAuth) return null;
+        if (!this.client?.auth?.getSession) {
+            const error = new Error('Supabase Auth kliens nem érhető el.');
+            error.code = 'AUTH_REQUIRED';
+            throw error;
+        }
+        const { data, error } = await this.client.auth.getSession();
+        if (error) throw error;
+        const user = data?.session?.user;
+        if (!user?.id) {
+            const authError = new Error('Érvényes bejelentkezés szükséges a felhő eléréséhez.');
+            authError.code = 'AUTH_REQUIRED';
+            throw authError;
+        }
+        return user;
+    }
+
     init() {
         if (this.config.useSupabase && this.config.supabaseConfig.url && this.config.supabaseConfig.key) {
             try {
@@ -1332,6 +1350,7 @@ export class CloudSync {
      * Egyedi sor beszúrása vagy frissítése a felhőben (hibát dob, ha sikertelen)
      */
     async upsert(storeName, data, customKey = 'id') {
+        await this.assertAuthenticated();
         if (!this.client || !this.config.useSupabase) {
             throw new Error('Supabase kliens nincs inicializálva vagy ki van kapcsolva');
         }
@@ -1399,6 +1418,7 @@ export class CloudSync {
      * Egyedi sor törlése a felhőben (hibát dob, ha sikertelen)
      */
     async delete(storeName, data, customKey = 'id') {
+        await this.assertAuthenticated();
         if (!this.client || !this.config.useSupabase) {
             throw new Error('Supabase kliens nincs inicializálva vagy ki van kapcsolva');
         }
@@ -1442,6 +1462,7 @@ export class CloudSync {
     // ========================================================
 
     async push(storeName, data, isDelete = false, customKey = 'id') {
+        await this.assertAuthenticated();
         if (!this.client || !this.config.useSupabase) {
             console.log(`[CLOUD] Push skipped: ${!this.client ? 'no client' : 'supabase disabled'}`);
             return;
@@ -1503,6 +1524,7 @@ export class CloudSync {
      * @returns {Promise<{success: number, failed: number, errors: Array}>}
      */
     async pushBulk(storeName, dataArray, customKey = 'id', isDelete = false) {
+        await this.assertAuthenticated();
         if (!this.client || !this.config.useSupabase) {
             console.log(`[CLOUD] Bulk push skipped: no client or supabase disabled`);
             return { success: 0, failed: dataArray?.length || 0, errors: [] };
@@ -1576,6 +1598,7 @@ export class CloudSync {
     // ========================================================
 
     async pull(storeName) {
+        await this.assertAuthenticated();
         if (!this.client || !this.config.useSupabase) {
             console.log(`[CLOUD] Pull skipped: ${!this.client ? 'no client' : 'supabase disabled'}`);
             return [];
