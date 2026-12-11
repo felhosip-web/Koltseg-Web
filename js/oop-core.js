@@ -1352,8 +1352,8 @@ export class CloudSync {
     async upsert(storeName, data, customKey = 'id') {
         if (!this.client || !this.config.useSupabase) {
             throw new Error('Supabase kliens nincs inicializálva vagy ki van kapcsolva');
-        await this.assertAuthenticated();
         }
+        await this.assertAuthenticated();
         
         if (!data || typeof data !== 'object') {
             console.error('[CLOUD] Érvénytelen adat:', data, 'storeName:', storeName); throw new Error('Érvénytelen adat az upsert művelethez');
@@ -1420,8 +1420,8 @@ export class CloudSync {
     async delete(storeName, data, customKey = 'id') {
         if (!this.client || !this.config.useSupabase) {
             throw new Error('Supabase kliens nincs inicializálva vagy ki van kapcsolva');
-        await this.assertAuthenticated();
         }
+        await this.assertAuthenticated();
 
         let keyValue = typeof data === 'object' && data !== null ? data[customKey] : data;
         if (keyValue === undefined && typeof data === 'object' && data !== null) {
@@ -1465,8 +1465,8 @@ export class CloudSync {
         if (!this.client || !this.config.useSupabase) {
             console.log(`[CLOUD] Push skipped: ${!this.client ? 'no client' : 'supabase disabled'}`);
             return;
-        await this.assertAuthenticated();
         }
+        await this.assertAuthenticated();
 
         try {
             if (isDelete) {
@@ -1527,8 +1527,8 @@ export class CloudSync {
         if (!this.client || !this.config.useSupabase) {
             console.log(`[CLOUD] Bulk push skipped: no client or supabase disabled`);
             return { success: 0, failed: dataArray?.length || 0, errors: [] };
-        await this.assertAuthenticated();
         }
+        await this.assertAuthenticated();
 
         if (!dataArray || dataArray.length === 0) {
             return { success: 0, failed: 0, errors: [] };
@@ -1601,8 +1601,8 @@ export class CloudSync {
         if (!this.client || !this.config.useSupabase) {
             console.log(`[CLOUD] Pull skipped: ${!this.client ? 'no client' : 'supabase disabled'}`);
             return [];
-        await this.assertAuthenticated();
         }
+        await this.assertAuthenticated();
 
         try {
             const { data, error } = await this.client
