@@ -23,7 +23,7 @@ export class SupabaseAuthManager {
         }
 
         const auth = this.client?.auth;
-        if (!auth?.getSession || !auth?.getUser || !auth?.signInWithPassword) {
+        if (!auth?.getSession || !auth?.getUser) {
             throw new Error('A Supabase Auth szolgáltatás nem érhető el. Ellenőrizd a projekt URL-t és a publishable kulcsot.');
         }
 
