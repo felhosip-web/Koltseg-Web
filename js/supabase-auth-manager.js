@@ -170,7 +170,7 @@ export class SupabaseAuthManager {
             });
 
             card.querySelector('#supabaseAuthOffline').addEventListener('click', () => {
-                this.app.config.setSupabaseEnabled(false);
+                this.app.config.useSupabase = false;
                 this.app.isOfflineMode = true;
                 this.app.offline?.showBanner?.();
                 finish({ mode: 'offline' });
