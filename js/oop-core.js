@@ -1305,6 +1305,8 @@ export class CloudSync {
     constructor(configManager) {
         this.config = configManager;
         this.client = null;
+        this.clientConfigUrl = null;
+        this.clientConfigKey = null;
         this.tablesMissing = false;
         this.init();
     }
@@ -1328,21 +1330,45 @@ export class CloudSync {
     }
 
     init() {
-        if (this.config.useSupabase && this.config.supabaseConfig.url && this.config.supabaseConfig.key) {
-            try {
-                if (window.supabase) {
-                    this.client = window.supabase.createClient(
-                        this.config.supabaseConfig.url, 
-                        this.config.supabaseConfig.key,
-                        { auth: { persistSession: true } }
-                    );
-                    console.log('[CLOUD] Supabase client initialized successfully');
-                } else {
-                    console.warn('[CLOUD] Supabase library not loaded');
-                }
-            } catch (e) {
-                console.error('[CLOUD] Supabase initialization failed', e);
+        const url = this.config.supabaseConfig?.url;
+        const key = this.config.supabaseConfig?.key;
+
+        if (!this.config.useSupabase || !url || !key) {
+            this.client = null;
+            this.clientConfigUrl = null;
+            this.clientConfigKey = null;
+            return;
+        }
+
+        // RemoteConfigManager and BootManager both call init(). Reuse the same
+        // client for an unchanged project so the Auth listener/session lifecycle
+        // is not split across multiple Supabase client instances.
+        if (this.client && this.clientConfigUrl === url && this.clientConfigKey === key) {
+            return;
+        }
+
+        try {
+            if (!window.supabase) {
+                console.warn('[CLOUD] Supabase library not loaded');
+                this.client = null;
+                return;
             }
+
+            this.client = window.supabase.createClient(url, key, {
+                auth: {
+                    persistSession: true,
+                    autoRefreshToken: true,
+                    detectSessionInUrl: true
+                }
+            });
+            this.clientConfigUrl = url;
+            this.clientConfigKey = key;
+            console.log('[CLOUD] Supabase client initialized successfully');
+        } catch (e) {
+            this.client = null;
+            this.clientConfigUrl = null;
+            this.clientConfigKey = null;
+            console.error('[CLOUD] Supabase initialization failed', e);
         }
     }
 
