@@ -45,6 +45,7 @@ export default function CellEditorModal() {
                         </div>
                     </div>
                     <button type="button" id="btnCloseCellModalX"
+                        onClick={() => appService.closeCellModal()}
                         className="w-8 h-8 flex items-center justify-center bg-white/10 hover:bg-white/20 rounded-lg text-white transition">
                         <i className="fas fa-times"></i>
                     </button>
@@ -138,10 +139,12 @@ export default function CellEditorModal() {
 
                 <div className="border-t border-gray-100 flex text-sm font-bold bg-gray-50">
                     <button type="button" id="btnCancelCellModal"
+                        onClick={() => appService.closeCellModal()}
                         className="flex-1 py-4 text-gray-600 hover:bg-gray-100 transition text-center border-r border-gray-100 uppercase tracking-wider">
                         Bezárás
                     </button>
                     <button type="button" id="btnSaveCellModal"
+                        onClick={() => appService.saveCellModal()}
                         className="flex-1 py-4 bg-emerald-600 text-white hover:bg-emerald-700 transition text-center font-black uppercase tracking-wider shadow-inner flex items-center justify-center gap-2">
                         <i className="fas fa-plus-circle"></i> Tétel Hozzáadása
                     </button>
