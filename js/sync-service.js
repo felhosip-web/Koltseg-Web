@@ -789,7 +789,9 @@ export class SyncService {
         }
 
         try {
-            await this.cloud.assertAuthenticated();
+            if (this.config.requireSupabaseAuth) {
+                await this.cloud.assertAuthenticated();
+            }
         } catch (error) {
             console.warn('[SYNC] Érvényes Supabase munkamenet szükséges:', error.message);
             return { status: 'auth_required', message: error.message, errors: [error.message] };
