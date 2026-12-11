@@ -288,12 +288,12 @@ export class App {
             // Online cloud access is gated by a verified Supabase Auth session.
             // Offline mode remains available without an account or network.
             if (this.isOfflineMode) {
-                this.config.setSupabaseEnabled(false);
+                this.config.useSupabase = false;
             }
             const authState = await this.authManager.requireSession();
             if (authState.mode === 'offline') {
                 this.isOfflineMode = true;
-                this.config.setSupabaseEnabled(false);
+                this.config.useSupabase = false;
             }
 
             const configStatus = this.remoteConfig.getStatus();
