@@ -265,17 +265,17 @@ export class CellModalController {
 
         if (isNaN(amount) || amount <= 0) {
             this.app.hmiNotif.showToast('Érvénytelen összeg!', 'error');
-            return;
+            return false;
         }
 
         const currency = resolveDefaultCurrency(document.getElementById('cellCurrencyInput')?.value, this.app.config?.primaryCurrency);
         const paymentMethod = document.getElementById('cellMethodInput').value;
         const note = document.getElementById('cellNoteInput').value.trim();
-        
+
         const stornoCheckbox = document.getElementById('cellIsStorno');
         const isStorno = stornoCheckbox ? stornoCheckbox.checked : false;
 
-        // Prefer explicit coordinates from DOM element if valid, otherwise parse cell base key
+        // Prefer explicit coordinates from DOM element if valid, otherwise parse cell base key.
         let itemId = this.currentExplicitItemId;
         let month = this.currentExplicitMonth;
 
@@ -283,16 +283,16 @@ export class CellModalController {
             const parsedCell = parseCellKey(this.currentCellBaseKey);
             if (!isValidItemId(parsedCell.itemId) || !isValidMonth(parsedCell.month)) {
                 this.app.hmiNotif?.showToast('Érvénytelen cella azonosító!', 'error');
-                return;
+                return false;
             }
             itemId = parsedCell.itemId;
             month = parsedCell.month;
         }
 
+        const isEditing = this.editingEntryId !== null;
         let entryData;
 
-        if (this.editingEntryId !== null) {
-            // Módosítás
+        if (isEditing) {
             const oldEntry = this.app.entries.entries.find(e => String(e.id) === String(this.editingEntryId));
             entryData = {
                 id: this.editingEntryId,
@@ -308,10 +308,7 @@ export class CellModalController {
                 timestamp: oldEntry?.timestamp || new Date().toISOString(),
                 updated_at: new Date().toISOString()
             };
-
-            this.app.hmiNotif.showToast('Rész-tétel frissítve!', 'success');
         } else {
-            // Új tétel
             entryData = {
                 cellKey: `${this.currentCellBaseKey}_${Date.now()}`,
                 itemId,
@@ -325,21 +322,30 @@ export class CellModalController {
                 timestamp: new Date().toISOString(),
                 updated_at: new Date().toISOString()
             };
-
-            this.app.hmiNotif.showToast('Új rész-tétel rögzítve!', 'success');
         }
 
-        await this.app.entries.saveEntry(entryData);
-        await this.app.entries.load();
+        try {
+            await this.app.entries.saveEntry(entryData);
+            await this.app.entries.load();
 
-        this.resetForm();
-        this.refreshList();
-        
-        // Fő táblázat és összegzés frissítése
-        this.app.updateReactStore?.();
-        
-        // Státusz frissítése a láblécben
-        this.app.setSystemStatus?.('Adatok sikeresen mentve', false);
+            // Publish the persisted state before reporting success.
+            this.app.updateReactStore?.();
+            await this.refreshList();
+
+            this.resetForm();
+            this.app.hmiNotif.showToast(
+                isEditing ? 'Rész-tétel frissítve!' : 'Új rész-tétel rögzítve!',
+                'success'
+            );
+            this.app.setSystemStatus?.('Adatok sikeresen mentve', false);
+            return true;
+        } catch (error) {
+            console.error('[CellModal] Hiba a rész-tétel mentésekor:', error);
+            this.app.hmiNotif?.showToast('A rész-tétel mentése sikertelen. Ellenőrizze a kapcsolatot és próbálja újra.', 'error');
+            this.app.setSystemStatus?.('Mentési hiba történt', true);
+            // Keep the form and editing state intact so the user can retry.
+            return false;
+        }
     }
 
     _normalizeColor(color) {

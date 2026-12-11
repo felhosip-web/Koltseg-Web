@@ -37,6 +37,97 @@ function setupEnvironment() {
     return dom;
 }
 
+test('UI integration — React modal save button persists to IndexedDB and publishes the updated table snapshot', async () => {
+    const dom = setupEnvironment();
+    const dbName = 'CellModalUiIntegration_' + Date.now();
+    const db = new Database(dbName, 12);
+    await db.connect();
+    assert.equal(db.isMock, undefined, 'Integration test uses real IndexedDB');
+
+    const entries = new EntryManager(db, { push: async () => {} });
+    const [{ createRoot }, { default: CellEditorModal }, { useAppStore }, { appService }] = await Promise.all([
+        import('react-dom/client'),
+        import('../src/components/CellEditorModal.jsx'),
+        import('../src/store/useAppStore.js'),
+        import('../src/services/appService.js')
+    ]);
+
+    const toastEvents = [];
+    const snapshot = () => ({
+        items: [{ id: 'ui_category', name: 'UI integrációs kategória' }],
+        months: ['2026-08'],
+        entries: entries.entries.slice(),
+        eurRate: 400
+    });
+    const app = {
+        db,
+        entries,
+        config: { primaryCurrency: 'HUF', eurRate: 400 },
+        hmiNotif: { showToast: (message, type) => toastEvents.push({ message, type }) },
+        updateReactStore: () => useAppStore.getState().setSnapshot(snapshot()),
+        setSystemStatus: () => {}
+    };
+    const controller = new CellModalController(app);
+    app.cellModal = controller;
+    appService.bind(app);
+
+    globalThis.CustomEvent = dom.window.CustomEvent;
+    const modalRoot = createRoot(document.getElementById('costAppCellEditorRoot'));
+    const { act } = React;
+
+    try {
+        await act(async () => {
+            modalRoot.render(React.createElement(CellEditorModal));
+        });
+
+        const cell = document.createElement('td');
+        cell.setAttribute('data-cellbasekey', 'ui_category_2026-08');
+        cell.setAttribute('data-itemid', 'ui_category');
+        cell.setAttribute('data-month', '2026-08');
+
+        await act(async () => {
+            controller.open(cell);
+            await new Promise(resolve => setTimeout(resolve, 0));
+        });
+
+        document.getElementById('cellAmountInput').value = '12345';
+        document.getElementById('cellNoteInput').value = 'React gomb integrációs teszt';
+
+        await act(async () => {
+            document.getElementById('btnSaveCellModal').click();
+            await new Promise(resolve => setTimeout(resolve, 0));
+        });
+
+        const persisted = await db.getByCellKey('ui_category_2026-08');
+        assert.equal(persisted.length, 1, 'Clicking the actual React save button creates one IndexedDB record');
+        assert.equal(persisted[0].amount, 12345);
+        assert.equal(persisted[0].note, 'React gomb integrációs teszt');
+        assert.equal(entries.entries.length, 1, 'EntryManager reflects the persisted entry');
+        assert.equal(useAppStore.getState().entries.length, 1, 'Zustand snapshot is refreshed after persistence');
+        assert.ok(toastEvents.some(event => event.type === 'success'), 'Success toast appears only after persistence');
+
+        // Both close controls must close the same modal through the controller bridge.
+        await act(async () => {
+            document.getElementById('btnCloseCellModalX').click();
+        });
+        assert.ok(document.getElementById('cellEditorModal').classList.contains('hidden'), 'X close button closes the modal');
+
+        await act(async () => {
+            controller.open(cell);
+            await new Promise(resolve => setTimeout(resolve, 0));
+        });
+        await act(async () => {
+            document.getElementById('btnCancelCellModal').click();
+        });
+        assert.ok(document.getElementById('cellEditorModal').classList.contains('hidden'), 'Footer close button closes the modal');
+    } finally {
+        await act(async () => modalRoot.unmount());
+        appService.unbind();
+        db.db?.close();
+        dom.window.close();
+    }
+});
+
 test('A. Underscore-containing item ID — saving sub-entry preserves exact itemId and month', async () => {
     const dom = setupEnvironment();
     const db = new Database();
