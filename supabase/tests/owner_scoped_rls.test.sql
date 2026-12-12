@@ -5,6 +5,10 @@ BEGIN;
 CREATE EXTENSION IF NOT EXISTS pgtap WITH SCHEMA extensions;
 SELECT extensions.plan(72);
 
+-- pgTAP functions are called while simulating the authenticated role below.
+GRANT USAGE ON SCHEMA extensions TO authenticated;
+GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA extensions TO authenticated;
+
 SELECT extensions.ok(
     (SELECT relrowsecurity FROM pg_class WHERE oid = 'public.items'::regclass),
     'RLS enabled on public.items'
