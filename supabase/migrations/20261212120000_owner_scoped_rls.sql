@@ -6,8 +6,6 @@
 -- records are added before deployment, review and map them explicitly first;
 -- never silently assign unknown data to the owner.
 
-BEGIN;
-
 DO $$
 DECLARE
     v_required_tables TEXT[] := ARRAY[
@@ -202,4 +200,3 @@ ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public
 ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public
     REVOKE ALL ON SEQUENCES FROM PUBLIC, anon, authenticated;
 
-COMMIT;
