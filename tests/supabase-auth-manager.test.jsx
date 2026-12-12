@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { JSDOM } from 'jsdom';
-import { SupabaseAuthManager } from '../js/supabase-auth-manager.js';
+import { SupabaseAuthManager, OWNER_EMAIL, OWNER_USER_ID } from '../js/supabase-auth-manager.js';
 import { CloudSync } from '../js/oop-core.js';
 
 function setupDom() {
@@ -15,7 +15,7 @@ function setupDom() {
 
 test('requireSession restores and verifies an existing persisted session', async () => {
     const dom = setupDom();
-    const user = { id: 'owner-1', email: 'owner@example.test' };
+    const user = { id: OWNER_USER_ID, email: OWNER_EMAIL };
     let subscribed = false;
     const client = {
         auth: {
@@ -43,7 +43,7 @@ test('requireSession restores and verifies an existing persisted session', async
 
 test('unverified persisted session is rejected and offline mode remains available', async () => {
     const dom = setupDom();
-    const user = { id: 'owner-1', email: 'owner@example.test' };
+    const user = { id: OWNER_USER_ID, email: OWNER_EMAIL };
     const app = {
         cloud: {
             client: {
@@ -73,7 +73,7 @@ test('unverified persisted session is rejected and offline mode remains availabl
 
 test('login gate signs in with password and verifies the returned account', async () => {
     const dom = setupDom();
-    const user = { id: 'owner-1', email: 'owner@example.test' };
+    const user = { id: OWNER_USER_ID, email: OWNER_EMAIL };
     let signedInWith = null;
     const app = {
         cloud: {
@@ -100,7 +100,7 @@ test('login gate signs in with password and verifies the returned account', asyn
     document.getElementById('supabaseAuthForm').dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
 
     const result = await pending;
-    assert.equal(signedInWith.email, user.email);
+    assert.equal(signedInWith.email, OWNER_EMAIL);
     assert.equal(signedInWith.password, 'correct-horse');
     assert.equal(result.mode, 'authenticated');
     assert.equal(result.user.id, user.id);
@@ -120,7 +120,7 @@ test('CloudSync rejects anonymous sessions when production auth enforcement is e
         error => error.code === 'AUTH_REQUIRED'
     );
 
-    const owner = { id: 'owner-1' };
+    const owner = { id: OWNER_USER_ID };
     const authenticatedCloud = {
         config: { requireSupabaseAuth: true },
         client: { auth: { getSession: async () => ({ data: { session: { user: owner } }, error: null }) } }
