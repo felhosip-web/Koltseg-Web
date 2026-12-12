@@ -9,7 +9,6 @@ const appSettingsLogic = `
                 const localSettings = {
                     appearance_dark_mode: localStorage.getItem('appearance_dark_mode') || 'false',
                     appearance_bg_theme: localStorage.getItem('appearance_bg_theme') || 'white',
-                    ai_api_key: localStorage.getItem('ai_api_key') || '',
                     ai_model: localStorage.getItem('ai_model') || 'gemini-3.5-flash',
                     default_eur_rate: localStorage.getItem('default_eur_rate') || '400',
                     use_live_eur: localStorage.getItem('use_live_eur') || 'true',
@@ -31,7 +30,6 @@ const appSettingsLogic = `
                         console.log('[SYNC] ☁️ Felhő beállítások frissebbek, helyi felülírása...');
                         if (cloudSettings.appearance_dark_mode !== undefined) localStorage.setItem('appearance_dark_mode', cloudSettings.appearance_dark_mode);
                         if (cloudSettings.appearance_bg_theme !== undefined) localStorage.setItem('appearance_bg_theme', cloudSettings.appearance_bg_theme);
-                        if (cloudSettings.ai_api_key !== undefined) localStorage.setItem('ai_api_key', cloudSettings.ai_api_key);
                         if (cloudSettings.ai_model !== undefined) localStorage.setItem('ai_model', cloudSettings.ai_model);
                         if (cloudSettings.default_eur_rate !== undefined) localStorage.setItem('default_eur_rate', String(cloudSettings.default_eur_rate));
                         if (cloudSettings.use_live_eur !== undefined) localStorage.setItem('use_live_eur', String(cloudSettings.use_live_eur));
@@ -41,7 +39,7 @@ const appSettingsLogic = `
                         const app = this._getApp();
                         if (app && app.config) {
                             app.config.aiConfig = {
-                                apiKey: cloudSettings.ai_api_key || '',
+                                apiKey: localStorage.getItem('ai_api_key') || '',
                                 model: cloudSettings.ai_model || 'gemini-3.5-flash'
                             };
                             app.config.defaultEurRate = parseFloat(cloudSettings.default_eur_rate) || 400;
