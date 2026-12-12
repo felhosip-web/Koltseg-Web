@@ -788,6 +788,15 @@ export class SyncService {
             return { status: 'offline', message: 'Nincs internetkapcsolat' };
         }
 
+        try {
+            if (this.config.requireSupabaseAuth) {
+                await this.cloud.assertAuthenticated();
+            }
+        } catch (error) {
+            console.warn('[SYNC] Érvényes Supabase munkamenet szükséges:', error.message);
+            return { status: 'auth_required', message: error.message, errors: [error.message] };
+        }
+
         this.isSyncing = true;
         console.log('[SYNC] 🔄 Teljes szinkronizáció indul...');
 
