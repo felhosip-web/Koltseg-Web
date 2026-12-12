@@ -2,15 +2,7 @@
  * Supabase single-owner authentication and browser session lifecycle.
  * No public sign-up flow is exposed by the application.
  */
-export const OWNER_EMAIL = 'felhosip@gmail.com';
-export const OWNER_USER_ID = '10a6f030-ed87-4e7a-971c-53785e0be9aa';
-
-function isOwnerAccount(user) {
-    return Boolean(
-        user?.id === OWNER_USER_ID &&
-        String(user?.email || '').trim().toLowerCase() === OWNER_EMAIL
-    );
-}
+import { OWNER_EMAIL, isOwnerAccount } from './supabase-owner.js';
 export class SupabaseAuthManager {
     constructor(app) {
         this.app = app;
@@ -74,8 +66,11 @@ export class SupabaseAuthManager {
             }
 
             if (event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED' || event === 'USER_UPDATED') {
-                this.user = session?.user || this.user;
+                this.user = isOwnerAccount(session?.user) ? session.user : null;
                 this._renderAccountBar();
+                if (!this.user && !this.loginPromise) {
+                    this._showLoginGate('Ez a fiók nem jogosult az alkalmazás használatára.');
+                }
             }
         });
 
