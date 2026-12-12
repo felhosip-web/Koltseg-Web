@@ -450,7 +450,7 @@ SELECT extensions.policies_are(
 -- the current migration chain. If one exists, it must receive the same guard.
 SELECT extensions.ok(
     to_regclass('public.plugin_shopping_list') IS NULL OR (
-        (SELECT relrowsecurity FROM pg_class WHERE oid = 'public.plugin_shopping_list'::regclass)
+        (SELECT relrowsecurity FROM pg_class WHERE oid = to_regclass('public.plugin_shopping_list'))
         AND EXISTS (
             SELECT 1 FROM information_schema.columns
              WHERE table_schema = 'public' AND table_name = 'plugin_shopping_list' AND column_name = 'owner_id'
@@ -464,7 +464,7 @@ SELECT extensions.ok(
 );
 SELECT extensions.ok(
     to_regclass('public.plugin_quick_notes') IS NULL OR (
-        (SELECT relrowsecurity FROM pg_class WHERE oid = 'public.plugin_quick_notes'::regclass)
+        (SELECT relrowsecurity FROM pg_class WHERE oid = to_regclass('public.plugin_quick_notes'))
         AND EXISTS (
             SELECT 1 FROM information_schema.columns
              WHERE table_schema = 'public' AND table_name = 'plugin_quick_notes' AND column_name = 'owner_id'
@@ -478,7 +478,7 @@ SELECT extensions.ok(
 );
 SELECT extensions.ok(
     to_regclass('public.plugin_mileage_saved_trips') IS NULL OR (
-        (SELECT relrowsecurity FROM pg_class WHERE oid = 'public.plugin_mileage_saved_trips'::regclass)
+        (SELECT relrowsecurity FROM pg_class WHERE oid = to_regclass('public.plugin_mileage_saved_trips'))
         AND EXISTS (
             SELECT 1 FROM information_schema.columns
              WHERE table_schema = 'public' AND table_name = 'plugin_mileage_saved_trips' AND column_name = 'owner_id'
@@ -492,7 +492,7 @@ SELECT extensions.ok(
 );
 SELECT extensions.ok(
     to_regclass('public.plugin_calc_history') IS NULL OR (
-        (SELECT relrowsecurity FROM pg_class WHERE oid = 'public.plugin_calc_history'::regclass)
+        (SELECT relrowsecurity FROM pg_class WHERE oid = to_regclass('public.plugin_calc_history'))
         AND EXISTS (
             SELECT 1 FROM information_schema.columns
              WHERE table_schema = 'public' AND table_name = 'plugin_calc_history' AND column_name = 'owner_id'
