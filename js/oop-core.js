@@ -1,3 +1,4 @@
+import { OWNER_USER_ID } from './supabase-owner.js';
 // js/oop-core.js - OOP HMI Core Infrastruktúra v5.0 (UUID-alapú IndexedDB)
 import { generateUUID } from './uuid-utils.js';
 import { parseCellKey, buildCellKey } from './utils/cell-key-utils.js';
@@ -1321,8 +1322,8 @@ export class CloudSync {
         const { data, error } = await this.client.auth.getSession();
         if (error) throw error;
         const user = data?.session?.user;
-        if (!user?.id) {
-            const authError = new Error('Érvényes bejelentkezés szükséges a felhő eléréséhez.');
+        if (!user?.id || user.id !== OWNER_USER_ID) {
+            const authError = new Error('A tulajdonosi Supabase-fiók hitelesítése szükséges a felhő eléréséhez.');
             authError.code = 'AUTH_REQUIRED';
             throw authError;
         }
