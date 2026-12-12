@@ -36,4 +36,4 @@ jobs:
 
       - name: Stop local Supabase stack
         if: always()
-        run: supabase stop
+        run: supabase stop || true
