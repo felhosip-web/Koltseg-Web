@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { JSDOM } from 'jsdom';
-import { SupabaseAuthManager, OWNER_EMAIL, OWNER_USER_ID } from '../js/supabase-auth-manager.js';
+import { SupabaseAuthManager } from '../js/supabase-auth-manager.js';
+import { OWNER_EMAIL, OWNER_USER_ID } from '../js/supabase-owner.js';
 import { CloudSync } from '../js/oop-core.js';
 
 function setupDom() {
