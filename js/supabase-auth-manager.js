@@ -2,6 +2,15 @@
  * Supabase single-owner authentication and browser session lifecycle.
  * No public sign-up flow is exposed by the application.
  */
+export const OWNER_EMAIL = 'felhosip@gmail.com';
+export const OWNER_USER_ID = '10a6f030-ed87-4e7a-971c-53785e0be9aa';
+
+function isOwnerAccount(user) {
+    return Boolean(
+        user?.id === OWNER_USER_ID &&
+        String(user?.email || '').trim().toLowerCase() === OWNER_EMAIL
+    );
+}
 export class SupabaseAuthManager {
     constructor(app) {
         this.app = app;
@@ -35,7 +44,7 @@ export class SupabaseAuthManager {
 
             if (data?.session?.user?.id) {
                 const { data: verified, error: verifyError } = await auth.getUser();
-                if (!verifyError && verified?.user?.id === data.session.user.id) {
+                if (!verifyError && verified?.user?.id === data.session.user.id && isOwnerAccount(verified.user)) {
                     this.user = verified.user;
                     this._renderAccountBar();
                     return { mode: 'authenticated', user: this.user };
@@ -45,7 +54,7 @@ export class SupabaseAuthManager {
             console.warn('[AUTH] A korábbi munkamenet nem állítható helyre:', error);
         }
 
-        return this._showLoginGate();
+        return this._showLoginGate('A tulajdonosi fiókkal jelentkezz be.');
     }
 
     _subscribeToAuthChanges() {
@@ -124,6 +133,7 @@ export class SupabaseAuthManager {
 
             const form = card.querySelector('#supabaseAuthForm');
             const email = card.querySelector('#supabaseAuthEmail');
+            email.value = OWNER_EMAIL;
             const password = card.querySelector('#supabaseAuthPassword');
             const message = card.querySelector('#supabaseAuthMessage');
             const submit = card.querySelector('#supabaseAuthSubmit');
@@ -155,6 +165,10 @@ export class SupabaseAuthManager {
                     if (verifyError) throw verifyError;
                     if (!verified?.user?.id || verified.user.id !== data?.user?.id) {
                         throw new Error('A bejelentkezett fiók ellenőrzése nem sikerült.');
+                    }
+                    if (!isOwnerAccount(verified.user)) {
+                        await this.client.auth.signOut({ scope: 'local' });
+                        throw new Error('Ez a fiók nem jogosult az alkalmazás használatára. A tulajdonosi fiók: ' + OWNER_EMAIL);
                     }
 
                     this.user = verified.user;
