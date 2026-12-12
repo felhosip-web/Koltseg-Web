@@ -555,25 +555,30 @@ SELECT extensions.is(
     0,
     'a different authenticated user cannot read plugin records'
 );
+-- RLS filters unauthorized UPDATE and DELETE statements to zero affected rows.
+-- Execute them as the outsider, then verify as the database test owner that the
+-- original fixture still exists and its value was not changed.
+UPDATE public.items
+   SET name = 'unauthorized update'
+ WHERE id = '30000000-0000-4000-8000-000000000001';
+
+DELETE FROM public.items
+ WHERE id = '30000000-0000-4000-8000-000000000001';
+
+RESET ROLE;
+
 SELECT extensions.is(
-    (WITH changed AS (
-        UPDATE public.items SET name = 'unauthorized update'
-         WHERE id = '30000000-0000-4000-8000-000000000001'
-         RETURNING id
-    ) SELECT count(*)::integer FROM changed),
-    0,
+    (SELECT count(*)::integer FROM public.items
+      WHERE id = '30000000-0000-4000-8000-000000000001'
+        AND name = 'owner fixture'),
+    1,
     'a different authenticated user cannot update the owner record'
 );
 SELECT extensions.is(
-    (WITH removed AS (
-        DELETE FROM public.items
-         WHERE id = '30000000-0000-4000-8000-000000000001'
-         RETURNING id
-    ) SELECT count(*)::integer FROM removed),
-    0,
+    (SELECT count(*)::integer FROM public.items
+      WHERE id = '30000000-0000-4000-8000-000000000001'),
+    1,
     'a different authenticated user cannot delete the owner record'
 );
-
-RESET ROLE;
 SELECT * FROM extensions.finish();
 ROLLBACK;
