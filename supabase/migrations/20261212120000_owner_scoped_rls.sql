@@ -1,0 +1,202 @@
+-- Single-owner data isolation for Koltseg-Web.
+-- Owner: felhosip@gmail.com (10a6f030-ed87-4e7a-971c-53785e0be9aa)
+--
+-- This migration intentionally stops if application tables contain rows.
+-- The live project was audited as empty before preparing this migration. If
+-- records are added before deployment, review and map them explicitly first;
+-- never silently assign unknown data to the owner.
+
+DO $$
+DECLARE
+    v_required_tables TEXT[] := ARRAY[
+        'items', 'months', 'entries', 'templates', 'reminders',
+        'incomings', 'incoming_senders', 'deleted_records', 'works',
+        'app_settings', 'plugin_fuel_logs', 'plugin_records'
+    ];
+    v_all_tables TEXT[] := ARRAY[
+        'items', 'months', 'entries', 'templates', 'reminders',
+        'incomings', 'incoming_senders', 'deleted_records', 'works',
+        'app_settings', 'plugin_fuel_logs', 'plugin_records',
+        'plugin_shopping_list', 'plugin_quick_notes',
+        'plugin_mileage_saved_trips', 'plugin_calc_history'
+    ];
+    v_table TEXT;
+    v_count BIGINT;
+    v_unexpected TEXT[];
+BEGIN
+    SELECT array_agg(tablename ORDER BY tablename)
+      INTO v_unexpected
+      FROM pg_tables
+     WHERE schemaname = 'public'
+       AND NOT (tablename = ANY(v_all_tables));
+
+    IF v_unexpected IS NOT NULL THEN
+        RAISE EXCEPTION
+            'Owner-scope migration stopped: unexpected public tables require an explicit ownership decision: %',
+            array_to_string(v_unexpected, ', ');
+    END IF;
+
+    FOREACH v_table IN ARRAY v_required_tables LOOP
+        IF to_regclass(format('public.%I', v_table)) IS NULL THEN
+            RAISE EXCEPTION
+                'Owner-scope migration stopped: required table public.% is missing',
+                v_table;
+        END IF;
+    END LOOP;
+
+    FOREACH v_table IN ARRAY v_all_tables LOOP
+        IF to_regclass(format('public.%I', v_table)) IS NOT NULL THEN
+            EXECUTE format('SELECT count(*) FROM public.%I', v_table) INTO v_count;
+            IF v_count > 0 THEN
+                RAISE EXCEPTION
+                    'Owner-scope migration stopped: public.% contains % rows. Review ownership before migration.',
+                    v_table, v_count;
+            END IF;
+        END IF;
+    END LOOP;
+END
+$$;
+
+-- The eleven standard application tables and any legacy plugin tables that
+-- still exist in a deployment are tied to the one provisioned Auth user.
+DO $$
+DECLARE
+    v_tables TEXT[] := ARRAY[
+        'items', 'months', 'entries', 'templates', 'reminders',
+        'incomings', 'incoming_senders', 'deleted_records', 'works',
+        'app_settings', 'plugin_fuel_logs',
+        'plugin_shopping_list', 'plugin_quick_notes',
+        'plugin_mileage_saved_trips', 'plugin_calc_history'
+    ];
+    v_table TEXT;
+BEGIN
+    FOREACH v_table IN ARRAY v_tables LOOP
+        IF to_regclass(format('public.%I', v_table)) IS NOT NULL THEN
+            EXECUTE format(
+                'ALTER TABLE public.%I
+                   ADD COLUMN owner_id UUID NOT NULL
+                   DEFAULT %L::uuid
+                   REFERENCES auth.users(id) ON DELETE RESTRICT',
+                v_table, '10a6f030-ed87-4e7a-971c-53785e0be9aa'
+            );
+
+            EXECUTE format(
+                'CREATE INDEX IF NOT EXISTS %I ON public.%I (owner_id)',
+                'idx_' || v_table || '_owner_id', v_table
+            );
+        END IF;
+    END LOOP;
+END
+$$;
+
+-- plugin_records already has user_id. Make its owner explicit and immutable
+-- at the database boundary; the existing user_id index is retained.
+ALTER TABLE public.plugin_records
+    ALTER COLUMN user_id SET DEFAULT '10a6f030-ed87-4e7a-971c-53785e0be9aa'::uuid;
+
+ALTER TABLE public.plugin_records
+    ALTER COLUMN user_id SET NOT NULL;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+          FROM pg_constraint
+         WHERE conrelid = 'public.plugin_records'::regclass
+           AND conname = 'plugin_records_user_id_fkey'
+    ) THEN
+        ALTER TABLE public.plugin_records
+            ADD CONSTRAINT plugin_records_user_id_fkey
+            FOREIGN KEY (user_id)
+            REFERENCES auth.users(id)
+            ON DELETE RESTRICT;
+    END IF;
+END
+$$;
+
+-- Remove every previous policy (including permissive legacy policies), then
+-- recreate four explicit operation policies for the single owner only.
+DO $$
+DECLARE
+    v_tables TEXT[] := ARRAY[
+        'items', 'months', 'entries', 'templates', 'reminders',
+        'incomings', 'incoming_senders', 'deleted_records', 'works',
+        'app_settings', 'plugin_fuel_logs', 'plugin_records',
+        'plugin_shopping_list', 'plugin_quick_notes',
+        'plugin_mileage_saved_trips', 'plugin_calc_history'
+    ];
+    v_table TEXT;
+    v_owner_column TEXT;
+    v_policy RECORD;
+    v_owner_id CONSTANT UUID := '10a6f030-ed87-4e7a-971c-53785e0be9aa'::uuid;
+    v_predicate TEXT;
+BEGIN
+    FOREACH v_table IN ARRAY v_tables LOOP
+        IF to_regclass(format('public.%I', v_table)) IS NULL THEN
+            CONTINUE;
+        END IF;
+
+        v_owner_column := CASE
+            WHEN v_table = 'plugin_records' THEN 'user_id'
+            ELSE 'owner_id'
+        END;
+
+        EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', v_table);
+
+        FOR v_policy IN
+            SELECT policyname
+              FROM pg_policies
+             WHERE schemaname = 'public'
+               AND tablename = v_table
+        LOOP
+            EXECUTE format('DROP POLICY %I ON public.%I', v_policy.policyname, v_table);
+        END LOOP;
+
+        v_predicate := format(
+            '%I = %L::uuid AND (select auth.uid()) = %L::uuid',
+            v_owner_column, v_owner_id::text, v_owner_id::text
+        );
+
+        EXECUTE format(
+            'CREATE POLICY owner_select ON public.%I FOR SELECT TO authenticated USING (%s)',
+            v_table, v_predicate
+        );
+        EXECUTE format(
+            'CREATE POLICY owner_insert ON public.%I FOR INSERT TO authenticated WITH CHECK (%s)',
+            v_table, v_predicate
+        );
+        EXECUTE format(
+            'CREATE POLICY owner_update ON public.%I FOR UPDATE TO authenticated USING (%s) WITH CHECK (%s)',
+            v_table, v_predicate, v_predicate
+        );
+        EXECUTE format(
+            'CREATE POLICY owner_delete ON public.%I FOR DELETE TO authenticated USING (%s)',
+            v_table, v_predicate
+        );
+
+        -- RLS and SQL privileges are separate controls. Remove all client
+        -- privileges first, then grant only the four operations the app uses.
+        EXECUTE format(
+            'REVOKE ALL PRIVILEGES ON TABLE public.%I FROM PUBLIC, anon, authenticated',
+            v_table
+        );
+        EXECUTE format(
+            'GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.%I TO authenticated',
+            v_table
+        );
+    END LOOP;
+END
+$$;
+
+-- Future objects in public must be opt-in: a new table/function/sequence
+-- receives no client-role privileges until its own reviewed migration grants
+-- the minimum required access and enables suitable RLS.
+ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public
+    REVOKE ALL ON TABLES FROM PUBLIC, anon, authenticated;
+
+ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public
+    REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC, anon, authenticated;
+
+ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public
+    REVOKE ALL ON SEQUENCES FROM PUBLIC, anon, authenticated;
+

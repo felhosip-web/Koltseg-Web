@@ -1,0 +1,1 @@
+-- Intentionally empty: pgTAP tests create and roll back their own fixtures.
