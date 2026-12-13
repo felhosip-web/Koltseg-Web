@@ -18,7 +18,7 @@ All other tables use a non-null `owner_id` UUID referencing `auth.users(id)`. Th
 
 Each table has separate SELECT, INSERT, UPDATE, and DELETE policies. Every policy checks both the row owner and the fixed owner UUID. This deliberately prevents another authenticated account from creating or accessing its own separate dataset.
 
-The migration stops if an unexpected public table appears, a required table is missing, or any application table already contains rows. This prevents silently assigning unknown records to the owner. The live database was read-only audited immediately before this PR and all 16 known tables contained zero rows.
+The migration stops if an unexpected public table appears, a required table is missing, or the provisioned owner Auth account is absent. It acquires ACCESS EXCLUSIVE locks on all known application tables before changing ownership. Existing rows are preserved and assigned to the single owner by the owner_id default; existing plugin_records rows are explicitly rebound to that owner. The migration runner executes each migration file in one transaction, retaining the locks through ownership assignment and policy installation.
 
 ## SQL privileges and future tables
 
@@ -28,28 +28,31 @@ The migration stops if an unexpected public table appears, a required table is m
 
 ## Credentials
 
-The AI API key remains in local browser storage only. It is no longer included in `app_settings.settings_json`, and an old cloud-side `ai_api_key` is ignored and rewritten out of the settings row on the next sync.
+The AI API key remains in local browser storage only and is excluded from all new cloud settings snapshots. The owner migration also removes any legacy `ai_api_key` property from existing `app_settings.settings_json` rows, using a timestamp that passes the stale-write/tombstone trigger. A read-only production audit found that a legacy key property was still present while permissive anonymous policies existed; treat the provider key as potentially exposed and rotate it in the provider dashboard. The key value was not read or copied.
 
 Supabase publishable keys are public client identifiers, not database passwords. Never put a Supabase secret/service-role key in the browser or repository.
 
 ## Migration history and deployment order
 
-At the time this PR was prepared, the live Supabase migration history contained only:
+The latest read-only check of the hosted project shows these seven migrations recorded as applied:
 
 1. `20260712222340_init_schema`
 2. `20260814000000_add_item_id_month`
 3. `20261007000000_add_plugin_records`
+4. `20261022000000_add_op_id_and_schema_version`
+5. `20261028000000_add_stale_write_and_tombstone_protection`
+6. `20261101000000_add_incomings_currency`
+7. `20261102000000_add_incomings_created_at`
 
-The repository also contains four unapplied migrations:
+The four later repository migration files are therefore **not pending** and must not be duplicated or manually re-applied. A read-only schema check also confirmed the expected `plugin_records.schema_version`, `plugin_records.op_id`, their indexes, `incomings.currency`, `incomings.created_at`, and the stale-write triggers.
 
-- `20261022000000_add_op_id_and_schema_version.sql`
-- `20261028000000_add_stale_write_and_tombstone_protection.sql`
-- `20261101000000_add_incomings_currency.sql`
-- `20261102000000_add_incomings_created_at.sql`
+The hosted schema still has drift from the repository's original schema: `entries.isStorno`, `incomings.isStorno`, and `plugin_fuel_logs.paymentMethod` were not found in the remote schema check. These differences must be reconciled separately; do not mark them as applied or assume the four migrations create them.
 
-The existing `.github/workflows/supabase-deploy.yml` runs `supabase db push` on pushes to `main` when migration files change. Therefore, merging this PR will cause the deploy workflow to apply the four older pending migrations first, followed by the owner-scope migration. Review this complete ordered chain before approving a merge.
+The hosted database is no longer empty. The latest read-only count found existing rows in `items`, `entries`, `deleted_records`, and `app_settings`. The owner migration is designed to preserve those rows, assign them to the provisioned single owner under table locks, and remove any legacy cloud AI key. It aborts if an unexpected public table appears, a required table is missing, or the owner Auth account is absent.
 
-No live database changes were made while preparing this PR. Do not manually run the migration or merge this PR until the complete migration chain has passed local database tests and the deployment plan has been reviewed.
+The existing `.github/workflows/supabase-deploy.yml` runs `supabase db push` on pushes to `main` when migration files change. Because the four older migrations are already recorded as applied, a deployment should skip them and apply only the pending owner-scope migration. Preview the exact deployment plan and review the remaining schema drift before merge.
+
+No live database changes were made during this audit or patch preparation. Do not manually run the owner migration or merge this PR until the local database test suite and deployment plan have passed review.
 
 ## Auth Dashboard action required
 
