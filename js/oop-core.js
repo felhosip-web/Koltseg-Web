@@ -628,31 +628,29 @@ export class Database {
     async delete(storeName, key) {
         const syncService = this.syncService;
         const isMuted = syncService?.isMuted || syncService?.service?.isMuted;
+        let deletedAt = null;
 
-        // Track deletion in tombstone table
+        // Tombstone persistence must succeed before the local row can be removed.
         if (storeName !== 'deleted_records' && !isMuted) {
-            try {
-                const deletedAt = new Date().toISOString();
-                const deletedRecord = {
-                    id: generateUUID(),
-                    record_id: String(key),
-                    table_name: storeName,
-                    deleted_at: deletedAt,
-                    updated_at: deletedAt
-                };
-                await this.save('deleted_records', deletedRecord);
-                
-                // Track in Sync Queue
-                if (syncService) {
-                    const customKey = storeName === 'months' ? 'month' : 'id';
-                    const payload = storeName === 'months' ? { month: key } : { id: key };
-                    syncService.addToQueue('delete', payload, storeName, 'high', customKey, deletedAt);
-                }
-            } catch (err) {
-                console.warn('[DB] Hiba a törlés naplózásakor:', err);
+            deletedAt = new Date().toISOString();
+            const deletedRecord = {
+                id: generateUUID(),
+                record_id: String(key),
+                table_name: storeName,
+                deleted_at: deletedAt,
+                updated_at: deletedAt
+            };
+            await this.save('deleted_records', deletedRecord);
+
+            if (syncService) {
+                const customKey = storeName === 'months' ? 'month' : 'id';
+                const payload = storeName === 'months' ? { month: key } : { id: key };
+                syncService.addToQueue('delete', payload, storeName, 'high', customKey, deletedAt);
             }
         }
-        return this._directDelete(storeName, key);
+
+        await this._directDelete(storeName, key);
+        return deletedAt;
     }
 
     async deleteItemWithEntries(itemId) {
@@ -1674,6 +1672,24 @@ export class CloudSync {
             }
             throw err;
         }
+    }
+
+    /**
+     * Fetch only one row for delete verification instead of downloading a full table.
+     * Returns an array to keep the SyncService caller contract consistent with pull().
+     */
+    async pullByKey(storeName, keyField, keyValue) {
+        if (!this.client || !this.config.useSupabase) return [];
+        if (!['id', 'month'].includes(keyField)) {
+            throw new Error(\`Unsupported cloud lookup key: \${keyField}\`);
+        }
+        await this.assertAuthenticated();
+        const { data, error } = await this.client
+            .from(storeName)
+            .select('*')
+            .eq(keyField, keyValue);
+        if (error) throw error;
+        return data || [];
     }
 
     /**
