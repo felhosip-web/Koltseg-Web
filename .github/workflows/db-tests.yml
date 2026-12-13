@@ -37,3 +37,65 @@ jobs:
       - name: Stop local Supabase stack
         if: always()
         run: supabase stop || true
+
+
+  production-migration-dry-run:
+    name: Production migration plan (read-only dry-run)
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout PR migrations
+        uses: actions/checkout@v4
+
+      - name: Setup Supabase CLI
+        uses: supabase/setup-cli@v1
+        with:
+          version: latest
+
+      - name: Preview production migrations without applying them
+        env:
+          SUPABASE_PROJECT_ID: ${{ secrets.SUPABASE_PROJECT_ID }}
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [[ -z "$SUPABASE_PROJECT_ID" || -z "$SUPABASE_DB_PASSWORD" ]]; then
+            echo "STOP: Supabase production connection secrets are not configured."
+            exit 1
+          fi
+
+          DB_URL="postgresql://postgres.${SUPABASE_PROJECT_ID}:${SUPABASE_DB_PASSWORD}@aws-0-eu-west-1.pooler.supabase.com:5432/postgres"
+          echo "::add-mask::$DB_URL"
+
+          if ! OUTPUT="$(supabase db push --dry-run --remote="$DB_URL" 2>&1)"; then
+            printf '%s\\n' "$OUTPUT"
+            echo "STOP: production migration dry-run failed."
+            exit 1
+          fi
+
+          printf '%s\\n' "$OUTPUT"
+
+          mapfile -t ACTUAL_VERSIONS < <(
+            printf '%s\\n' "$OUTPUT" | grep -oE '[0-9]{14}' | sort -u
+          )
+
+          EXPECTED_VERSIONS=(
+            "20261212120000"
+            "20261213143000"
+          )
+
+          if [[ "${#ACTUAL_VERSIONS[@]}" -ne "${#EXPECTED_VERSIONS[@]}" ]]; then
+            echo "STOP: unexpected number of pending production migrations."
+            printf 'Detected versions: %s\\n' "${ACTUAL_VERSIONS[*]:-<none>}"
+            exit 1
+          fi
+
+          for expected in "${EXPECTED_VERSIONS[@]}"; do
+            if ! printf '%s\\n' "${ACTUAL_VERSIONS[@]}" | grep -Fxq "$expected"; then
+              echo "STOP: expected migration $expected is missing from the dry-run."
+              exit 1
+            fi
+          done
+
+          echo "PASS: exactly the two reviewed migrations are pending; no production changes were applied."
