@@ -4,7 +4,7 @@
 -- Existing application rows are preserved and assigned to the sole
 -- provisioned owner. The migration locks every known application table before
 -- changing ownership, so no concurrent write can escape the owner assignment.
--- The owner Auth account must exist before this migration is deployed.
+-- The owner Auth account must exist when existing application rows need to be assigned.
 
 DO $$
 DECLARE
@@ -47,7 +47,7 @@ BEGIN
     END LOOP;
 
     -- Supabase CLI executes each migration file transactionally. Acquire
-    -- ACCESS EXCLUSIVE locks in a stable order before checking emptiness; these
+    -- ACCESS EXCLUSIVE locks in a stable order before ownership changes; these
     -- locks remain held through the owner-column DDL below and block concurrent
     -- INSERT/UPDATE/DELETE until the migration commits.
     FOR v_table IN
@@ -64,7 +64,7 @@ BEGIN
     -- The migration runner wraps this complete file in one transaction, so the
     -- locks survive both DO blocks and all ownership/policy DDL until COMMIT.
 END
-$;
+$$;
 
 -- The eleven standard application tables and any legacy plugin tables that
 -- still exist in a deployment are tied to the one provisioned Auth user.
