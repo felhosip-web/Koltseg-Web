@@ -73,7 +73,7 @@ export class SyncService {
         // ===== ÚJ: LAST SYNC TIME PERSISTENCE =====
         try {
             const savedTime = localStorage.getItem('hmi_lastSyncTime');
-            this.lastSyncTime = savedTime ? new Date(savedTime) : null;
+            this.lastSyncTime = savedTime || null;
         } catch (e) {
             this.lastSyncTime = null;
         }
@@ -341,14 +341,30 @@ export class SyncService {
         // Do not coalesce into an operation currently in 'processing' state (in flight)
         const existingIndex = keyValue ? this._syncQueue.findIndex(i => i.status !== 'processing' && i.table === table && (i.data[resolvedKeyField] === keyValue || i.data.month === keyValue || i.data.id === keyValue)) : -1;
         if (existingIndex !== -1) {
+            const existingItem = this._syncQueue[existingIndex];
+            let mergedTombstoneDeletedAt = null;
+            if (operation === 'delete') {
+                const existingDeletedAt = existingItem.tombstoneDeletedAt;
+                if (isValidStrictIso8601(tombstoneDeletedAt) && isValidStrictIso8601(existingDeletedAt)) {
+                    mergedTombstoneDeletedAt = this._compareIsoTimestamps(tombstoneDeletedAt, existingDeletedAt) >= 0
+                        ? tombstoneDeletedAt
+                        : existingDeletedAt;
+                } else if (isValidStrictIso8601(tombstoneDeletedAt)) {
+                    mergedTombstoneDeletedAt = tombstoneDeletedAt;
+                } else if (isValidStrictIso8601(existingDeletedAt)) {
+                    mergedTombstoneDeletedAt = existingDeletedAt;
+                } else {
+                    mergedTombstoneDeletedAt = tombstoneDeletedAt || existingDeletedAt || null;
+                }
+            }
             this._syncQueue[existingIndex] = {
-                ...this._syncQueue[existingIndex],
+                ...existingItem,
                 operation,
                 data,
                 customKey: resolvedKeyField,
                 priority,
                 timestamp: new Date().toISOString(),
-                tombstoneDeletedAt: operation === 'delete' ? (tombstoneDeletedAt || this._syncQueue[existingIndex].tombstoneDeletedAt || null) : null,
+                tombstoneDeletedAt: mergedTombstoneDeletedAt,
                 status: 'pending',
                 retryCount: 0
             };
@@ -618,18 +634,21 @@ export class SyncService {
                 if (!isValidStrictIso8601(item.tombstoneDeletedAt)) {
                     return { success: false, error: 'Delete queue item has no valid tombstone timestamp; retained until its tombstone can be recovered' };
                 }
-                const cloudRows = await this.cloud.pull(table);
-                if (!Array.isArray(cloudRows)) {
-                    return { success: false, error: `Unable to verify cloud row before deleting ${table}` };
-                }
                 const keyValue = typeof data === 'object' && data !== null
                     ? (data[customKey] ?? data.month ?? data.id)
                     : data;
+                const cloudRows = typeof this.cloud.pullByKey === 'function'
+                    ? await this.cloud.pullByKey(table, customKey, keyValue)
+                    : await this.cloud.pull(table); // compatibility for isolated test doubles
+                if (!Array.isArray(cloudRows)) {
+                    return { success: false, error: \`Unable to verify cloud row before deleting \${table}\` };
+                }
                 const cloudRecord = cloudRows.find(record =>
                     String(record[customKey] ?? record.month ?? record.id) === String(keyValue)
                 );
                 if (cloudRecord && this._isRecordNewerThanTombstone(cloudRecord, item.tombstoneDeletedAt)) {
-                    console.log(`[SYNC] 🛡️ Delete queue skipped; newer cloud row preserved: ${table} / ${keyValue}`);
+                    console.log(\`[SYNC] 🛡️ Delete queue skipped; newer cloud row preserved: \${table} / \${keyValue}\`);
+                    if (targetOpId) await this._ackOutboxOperation(targetOpId);
                     return { success: true, staleDelete: true };
                 }
                 await this.cloud.delete(table, data, customKey);
@@ -751,16 +770,19 @@ export class SyncService {
                     this.addToQueue('delete', data, storeName, 'high', customKey, tombstoneDeletedAt);
                     return;
                 }
-                const cloudRows = await this.cloud.pull(storeName);
-                if (!Array.isArray(cloudRows)) throw new Error(`Unable to verify cloud row before deleting ${storeName}`);
                 const keyValue = typeof data === 'object' && data !== null
                     ? (data[customKey] ?? data.month ?? data.id)
                     : data;
+                const cloudRows = typeof this.cloud.pullByKey === 'function'
+                    ? await this.cloud.pullByKey(storeName, customKey, keyValue)
+                    : await this.cloud.pull(storeName); // compatibility for isolated test doubles
+                if (!Array.isArray(cloudRows)) throw new Error(\`Unable to verify cloud row before deleting \${storeName}\`);
                 const cloudRecord = cloudRows.find(record =>
                     String(record[customKey] ?? record.month ?? record.id) === String(keyValue)
                 );
                 if (cloudRecord && this._isRecordNewerThanTombstone(cloudRecord, tombstoneDeletedAt)) {
-                    console.log(`[SYNC] 🛡️ Direct delete skipped; newer cloud row preserved: ${storeName} / ${keyValue}`);
+                    console.log(\`[SYNC] 🛡️ Direct delete skipped; newer cloud row preserved: \${storeName} / \${keyValue}\`);
+                    if (targetOpId) await this._ackOutboxOperation(targetOpId);
                     return;
                 }
                 await this.cloud.delete(storeName, data, customKey);
@@ -1288,7 +1310,7 @@ export class SyncService {
             if (isFullSuccess) {
                 try {
                     localStorage.setItem('hmi_lastSyncTime', completionTime.toISOString());
-                    this.lastSyncTime = completionTime;
+                    this.lastSyncTime = completionTime.toISOString();
                     results.checkpointUpdated = true;
                 } catch (e) {
                     console.warn('[SYNC] Nem sikerült elmenteni a hmi_lastSyncTime-ot:', e);
@@ -1732,7 +1754,7 @@ export class SyncService {
             // Populate last sync time
             const timeSpan = document.getElementById('conflictLastSyncTime');
             if (timeSpan) {
-                timeSpan.textContent = this.lastSyncTime ? this.lastSyncTime.toLocaleString('hu-HU') : 'ismeretlen';
+                timeSpan.textContent = this.lastSyncTime ? new Date(this.lastSyncTime).toLocaleString('hu-HU') : 'ismeretlen';
             }
 
             // Render conflicts list
