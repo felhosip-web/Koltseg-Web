@@ -993,7 +993,7 @@ export class ItemManager {
                     .filter(record => record.table_name === table && String(record.record_id) === String(recordId))
                     .map(record => record.deleted_at)
                     .filter(timestamp => isValidStrictIso8601(timestamp));
-                return matches.sort((a, b) => Date.parse(b) - Date.parse(a))[0] || null;
+                return matches.sort((a, b) => this.syncService?._compareIsoTimestamps(b, a) ?? (Date.parse(b) - Date.parse(a)))[0] || null;
             };
             this.items = this.items.filter(i => i.id !== id);
 
