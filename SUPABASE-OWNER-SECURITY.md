@@ -18,7 +18,7 @@ All other tables use a non-null `owner_id` UUID referencing `auth.users(id)`. Th
 
 Each table has separate SELECT, INSERT, UPDATE, and DELETE policies. Every policy checks both the row owner and the fixed owner UUID. This deliberately prevents another authenticated account from creating or accessing its own separate dataset.
 
-The migration stops if an unexpected public table appears, a required table is missing, or the provisioned owner Auth account is absent. It acquires ACCESS EXCLUSIVE locks on all known application tables before changing ownership. Existing rows are preserved and assigned to the single owner by the owner_id default; existing plugin_records rows are explicitly rebound to that owner. The migration runner executes each migration file in one transaction, retaining the locks through ownership assignment and policy installation.
+The migration stops if an unexpected public table appears, a required table is missing, or the provisioned owner Auth account is absent. It acquires ACCESS EXCLUSIVE locks on all known application tables before changing ownership. Existing rows are preserved and assigned to the single owner by the owner_id default; existing plugin_records rows are explicitly rebound to that owner. Both migrations explicitly use BEGIN/COMMIT because the Supabase CLI does not wrap migration files in transactions. This keeps the ACCESS EXCLUSIVE locks held through ownership assignment, policy installation, and schema reconciliation.
 
 ## SQL privileges and future tables
 
