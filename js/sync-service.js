@@ -20,6 +20,22 @@ export function createCloudSettingsSnapshot(storage) {
     };
 }
 
+export function createLegacySecretCleanupSnapshot(storage, cloudSettingsRow, now = Date.now()) {
+    // The stale-write trigger rejects timestamps <= the stored row timestamp.
+    // Advance past the cloud timestamp even when another device's clock is ahead.
+    const snapshot = createCloudSettingsSnapshot(storage);
+    const cloudTime = Date.parse(cloudSettingsRow?.updated_at || '');
+    const snapshotTime = Date.parse(snapshot.settings_updated_at);
+    const currentTime = Number.isFinite(now) ? now : Date.now();
+    const cleanupTime = Math.max(
+        currentTime,
+        Number.isFinite(cloudTime) ? cloudTime + 1 : 0,
+        Number.isFinite(snapshotTime) ? snapshotTime : 0
+    );
+    snapshot.settings_updated_at = new Date(cleanupTime).toISOString();
+    return snapshot;
+}
+
 export function applyCloudSettingsSnapshot(cloudSettings, storage, updatedAt) {
     const allowedKeys = [
         'appearance_dark_mode',
@@ -982,12 +998,13 @@ export class SyncService {
             console.log('[SYNC] ⚙️ Beállítások szinkronizálása...');
             try {
                 // Local AI credentials are intentionally excluded from app_settings.
-                const localSettings = createCloudSettingsSnapshot(localStorage);
+                let localSettings = createCloudSettingsSnapshot(localStorage);
                 
                 const cloudSettingsData = await this.cloud?.pull('app_settings');
                 const cloudSettingsRow = cloudSettingsData && cloudSettingsData.find(s => s.id === 'user_settings');
                 
                 let shouldPush = false;
+                let cleanupLegacySecret = false;
                 if (!cloudSettingsRow) {
                     shouldPush = true;
                 } else {
@@ -1023,8 +1040,11 @@ export class SyncService {
 
                     // Rewrite legacy cloud rows that still contain an AI API key.
                     if (cloudHasLegacySecret) {
-                        localSettings.settings_updated_at = new Date().toISOString();
+                        // Rebuild after applying cloud-winning preferences so cleanup
+                        // cannot upload the stale pre-pull snapshot over newer values.
+                        localSettings = createLegacySecretCleanupSnapshot(localStorage, cloudSettingsRow);
                         localStorage.setItem('settings_updated_at', localSettings.settings_updated_at);
+                        cleanupLegacySecret = true;
                         shouldPush = true;
                     }
                 }
@@ -1035,6 +1055,21 @@ export class SyncService {
                         settings_json: localSettings,
                         updated_at: localSettings.settings_updated_at === '1970-01-01T00:00:00.000Z' ? new Date().toISOString() : localSettings.settings_updated_at
                     }, 'id');
+
+                    if (cleanupLegacySecret) {
+                        // A BEFORE trigger may silently suppress a stale upsert.
+                        // Read the row back and fail this sync unless the secret is gone
+                        // and every allowlisted preference matches the sanitized snapshot.
+                        const verifiedRows = await this.cloud.pull('app_settings');
+                        const verifiedRow = verifiedRows?.find(row => row.id === 'user_settings');
+                        const verifiedSettings = verifiedRow?.settings_json;
+                        const snapshotMatches = verifiedSettings &&
+                            !Object.prototype.hasOwnProperty.call(verifiedSettings, 'ai_api_key') &&
+                            Object.keys(localSettings).every(key => verifiedSettings[key] === localSettings[key]);
+                        if (!snapshotMatches) {
+                            throw new Error('Legacy AI API key cleanup was not confirmed by the cloud row read-back.');
+                        }
+                    }
                 }
                 
             } catch (err) {

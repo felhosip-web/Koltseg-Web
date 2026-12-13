@@ -3,7 +3,7 @@
 
 BEGIN;
 CREATE EXTENSION IF NOT EXISTS pgtap WITH SCHEMA extensions;
-SELECT extensions.plan(72);
+SELECT extensions.plan(74);
 
 -- pgTAP functions are called while simulating the authenticated role below.
 GRANT USAGE ON SCHEMA extensions TO authenticated;
@@ -538,12 +538,27 @@ SELECT extensions.lives_ok(
     'the owner can insert a core record using the owner default'
 );
 SELECT extensions.lives_ok(
-    $$INSERT INTO public.plugin_records (id, plugin_id, collection, record_key, data)
-      VALUES ('rls-owner-insert', 'rls-test', 'rls-test', 'owner-insert', '{}'::jsonb)$$,
+    $sql$INSERT INTO public.plugin_records (id, plugin_id, collection, record_key, data)
+      VALUES ('rls-owner-insert', 'rls-test', 'rls-test', 'owner-insert', '{}'::jsonb)$sql$,
     'the owner can insert a plugin record using the owner default'
 );
 
 SELECT set_config('request.jwt.claim.sub', '20000000-0000-4000-8000-000000000002', true);
+
+SELECT extensions.throws_ok(
+    $sql$INSERT INTO public.items (id, name, owner_id)
+      VALUES ('30000000-0000-4000-8000-000000000004', 'outsider insert', '20000000-0000-4000-8000-000000000002')$sql$,
+    '42501',
+    NULL,
+    'an outsider cannot insert a core record with an explicit owner_id'
+);
+SELECT extensions.throws_ok(
+    $sql$INSERT INTO public.plugin_records (id, plugin_id, collection, record_key, data, user_id)
+      VALUES ('rls-outsider-insert', 'rls-test', 'rls-test', 'outsider-insert', '{}'::jsonb, '20000000-0000-4000-8000-000000000002')$sql$,
+    '42501',
+    NULL,
+    'an outsider cannot insert a plugin record with an explicit user_id'
+);
 
 SELECT extensions.is(
     (SELECT count(*)::integer FROM public.items),

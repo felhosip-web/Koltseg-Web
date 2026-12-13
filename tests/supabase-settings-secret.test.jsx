@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
     createCloudSettingsSnapshot,
+    createLegacySecretCleanupSnapshot,
     applyCloudSettingsSnapshot
 } from '../js/sync-service.js';
 
@@ -47,4 +48,34 @@ test('cloud settings cannot overwrite or clear the local AI API key', () => {
     assert.equal(storage.getItem('ai_model'), 'new-model');
     assert.equal(storage.getItem('default_eur_rate'), '410');
     assert.equal(storage.getItem('settings_updated_at'), '2026-12-12T12:00:00.000Z');
+});
+
+
+test('legacy secret cleanup refreshes cloud-winning preferences and advances beyond a future cloud timestamp', () => {
+    const storage = createStorage({
+        ai_api_key: 'device-only-secret',
+        ai_model: 'local-model',
+        default_eur_rate: '400',
+        settings_updated_at: '2026-12-12T10:00:00.000Z'
+    });
+    const cloudRow = {
+        updated_at: '2026-12-13T14:00:00.000Z',
+        settings_json: {
+            ai_api_key: 'legacy-cloud-secret',
+            ai_model: 'cloud-model',
+            default_eur_rate: '410'
+        }
+    };
+
+    applyCloudSettingsSnapshot(cloudRow.settings_json, storage, cloudRow.updated_at);
+    const snapshot = createLegacySecretCleanupSnapshot(
+        storage,
+        cloudRow,
+        Date.parse('2026-12-13T13:00:00.000Z')
+    );
+
+    assert.equal(snapshot.ai_api_key, undefined);
+    assert.equal(snapshot.ai_model, 'cloud-model');
+    assert.equal(snapshot.default_eur_rate, '410');
+    assert.equal(snapshot.settings_updated_at, '2026-12-13T14:00:00.001Z');
 });

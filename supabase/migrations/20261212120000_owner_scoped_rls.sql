@@ -44,6 +44,19 @@ BEGIN
         END IF;
     END LOOP;
 
+    -- Supabase CLI executes each migration file transactionally. Acquire
+    -- ACCESS EXCLUSIVE locks in a stable order before checking emptiness; these
+    -- locks remain held through the owner-column DDL below and block concurrent
+    -- INSERT/UPDATE/DELETE until the migration commits.
+    FOR v_table IN
+        SELECT unnest(v_all_tables) AS table_name
+        ORDER BY table_name
+    LOOP
+        IF to_regclass(format('public.%I', v_table)) IS NOT NULL THEN
+            EXECUTE format('LOCK TABLE public.%I IN ACCESS EXCLUSIVE MODE', v_table);
+        END IF;
+    END LOOP;
+
     FOREACH v_table IN ARRAY v_all_tables LOOP
         IF to_regclass(format('public.%I', v_table)) IS NOT NULL THEN
             EXECUTE format('SELECT count(*) FROM public.%I', v_table) INTO v_count;
@@ -196,6 +209,11 @@ ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public
 
 ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public
     REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC, anon, authenticated;
+
+-- PostgreSQL grants function EXECUTE to PUBLIC globally by default. The
+-- schema-less revoke closes that default for functions in every schema.
+ALTER DEFAULT PRIVILEGES FOR ROLE postgres
+    REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
 
 ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public
     REVOKE ALL ON SEQUENCES FROM PUBLIC, anon, authenticated;
