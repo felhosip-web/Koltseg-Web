@@ -3,7 +3,7 @@
 
 BEGIN;
 CREATE EXTENSION IF NOT EXISTS pgtap WITH SCHEMA extensions;
-SELECT extensions.plan(74);
+SELECT extensions.plan(75);
 
 -- pgTAP functions are called while simulating the authenticated role below.
 GRANT USAGE ON SCHEMA extensions TO authenticated;
@@ -368,6 +368,15 @@ SELECT extensions.policies_are(
     'public',
     'app_settings',
     ARRAY['owner_delete', 'owner_insert', 'owner_select', 'owner_update']
+);
+
+SELECT extensions.ok(
+    NOT EXISTS (
+        SELECT 1
+          FROM public.app_settings
+         WHERE COALESCE(settings_json, '{}'::jsonb) ? 'ai_api_key'
+    ),
+    'legacy AI API keys are removed from cloud settings'
 );
 SELECT extensions.ok(
     (SELECT relrowsecurity FROM pg_class WHERE oid = 'public.plugin_fuel_logs'::regclass),
