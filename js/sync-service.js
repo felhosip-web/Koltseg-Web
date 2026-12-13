@@ -460,6 +460,8 @@ export class SyncService {
             return { processed: 0, succeeded: 0, failed: 0, pending: this._syncQueue.length };
         }
 
+        await this._hydrateDeleteQueueTimestamps();
+
         const pending = this._syncQueue.filter(item => {
             if (item.status !== 'pending' && item.status !== 'failed') return false;
             if (failedTables && failedTables.has && failedTables.has(item.table)) return false;
@@ -534,6 +536,42 @@ export class SyncService {
     /**
      * Queue elem végrehajtása
      */
+    async _hydrateDeleteQueueTimestamps() {
+        const missing = this._syncQueue.filter(item =>
+            item.operation === 'delete' && !isValidStrictIso8601(item.tombstoneDeletedAt)
+        );
+        if (missing.length === 0) return;
+
+        let tombstones;
+        try {
+            const app = this._getApp();
+            if (!app?.db || typeof app.db.getAll !== 'function') return;
+            tombstones = await app.db.getAll('deleted_records');
+        } catch (error) {
+            console.warn('[SYNC] Nem sikerült a legacy delete queue tombstone-időbélyegeinek betöltése:', error);
+            return;
+        }
+        if (!Array.isArray(tombstones)) return;
+
+        let changed = false;
+        for (const item of missing) {
+            const keyField = item.customKey || (item.table === 'months' ? 'month' : 'id');
+            const keyValue = typeof item.data === 'object' && item.data !== null
+                ? (item.data[keyField] ?? item.data.month ?? item.data.id)
+                : item.data;
+            const matching = tombstones
+                .filter(record => record.table_name === item.table && String(record.record_id) === String(keyValue))
+                .map(record => record.deleted_at)
+                .filter(timestamp => isValidStrictIso8601(timestamp))
+                .sort((a, b) => Date.parse(b) - Date.parse(a));
+            if (matching.length > 0) {
+                item.tombstoneDeletedAt = matching[0];
+                changed = true;
+            }
+        }
+        if (changed) this._saveSyncQueue();
+    }
+
     async _executeQueueItem(item) {
         const { operation, table } = item;
         let { data } = item;
@@ -568,7 +606,24 @@ export class SyncService {
 
         try {
             if (operation === 'delete') {
-                await this.cloud?.delete(table, data, customKey);
+                if (!isValidStrictIso8601(item.tombstoneDeletedAt)) {
+                    return { success: false, error: 'Delete queue item has no valid tombstone timestamp', unrecoverable: true };
+                }
+                const cloudRows = await this.cloud.pull(table);
+                if (!Array.isArray(cloudRows)) {
+                    return { success: false, error: `Unable to verify cloud row before deleting ${table}` };
+                }
+                const keyValue = typeof data === 'object' && data !== null
+                    ? (data[customKey] ?? data.month ?? data.id)
+                    : data;
+                const cloudRecord = cloudRows.find(record =>
+                    String(record[customKey] ?? record.month ?? record.id) === String(keyValue)
+                );
+                if (cloudRecord && this._isRecordNewerThanTombstone(cloudRecord, item.tombstoneDeletedAt)) {
+                    console.log(`[SYNC] 🛡️ Delete queue skipped; newer cloud row preserved: ${table} / ${keyValue}`);
+                    return { success: true, staleDelete: true };
+                }
+                await this.cloud.delete(table, data, customKey);
             } else {
                 await this.cloud?.upsert(table, data, customKey);
             }
@@ -620,7 +675,7 @@ export class SyncService {
     /**
      * Push művelet (offline naplózással + queue)
      */
-    async push(storeName, data, isDelete = false, customKey = 'id', skipQueueOnError = false) {
+    async push(storeName, data, isDelete = false, customKey = 'id', skipQueueOnError = false, tombstoneDeletedAt = null) {
         if (this.isMuted) {
             console.log(`[SYNC] Muted, skipping push/queue for table: ${storeName}`);
             return;
@@ -649,14 +704,14 @@ export class SyncService {
         if (!navigator.onLine) {
             console.log(`[SYNC] Offline, változtatás queue-ba: ${storeName}`);
             const operation = isDelete ? 'delete' : 'update';
-            if (!skipQueueOnError) this.addToQueue(operation, data, storeName, 'high', customKey);
+            if (!skipQueueOnError) this.addToQueue(operation, data, storeName, 'high', customKey, tombstoneDeletedAt);
             return;
         }
 
         if (!this.cloud?.client || !this.config.useSupabase) {
             // Ha nincs felhő, queue-ba tesszük
             const operation = isDelete ? 'delete' : 'update';
-            if (!skipQueueOnError) this.addToQueue(operation, data, storeName, 'normal', customKey);
+            if (!skipQueueOnError) this.addToQueue(operation, data, storeName, 'normal', customKey, tombstoneDeletedAt);
             return;
         }
 
@@ -677,7 +732,7 @@ export class SyncService {
             console.warn('[SYNC] Sync error, data preserved locally:', err);
             const operation = isDelete ? 'delete' : 'update';
             if (!skipQueueOnError) {
-                this.addToQueue(operation, data, storeName, 'high', customKey);
+                this.addToQueue(operation, data, storeName, 'high', customKey, tombstoneDeletedAt);
             }
             throw err;
         }
@@ -771,27 +826,27 @@ export class SyncService {
      * A várakozási sor (queue) egyeztetése a felhőből összefésült (merged) adatokkal.
      * Ha a felhőbeli állapot frissebb volt (cloud wins), a régebbi helyi queue elem elavulttá válik és törlésre kerül.
      */
-    _isRecordNewerThanTombstone(record, deletedAt) {
-        if (!record || !isValidStrictIso8601(deletedAt) || !isValidStrictIso8601(record.updated_at)) {
-            return false;
-        }
+    _compareIsoTimestamps(left, right) {
+        if (!isValidStrictIso8601(left) || !isValidStrictIso8601(right)) return null;
         const toParts = value => {
             const match = value.match(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:\d{2})$/);
             return match ? { wholeSecond: Date.parse(`${match[1]}${match[3]}`), fraction: match[2] || '' } : null;
         };
-        const recordParts = toParts(record.updated_at);
-        const deletedParts = toParts(deletedAt);
-        if (!recordParts || !deletedParts) return false;
-        if (recordParts.wholeSecond !== deletedParts.wholeSecond) {
-            return recordParts.wholeSecond > deletedParts.wholeSecond;
-        }
-        const precision = Math.max(recordParts.fraction.length, deletedParts.fraction.length);
+        const leftParts = toParts(left);
+        const rightParts = toParts(right);
+        if (!leftParts || !rightParts || !Number.isFinite(leftParts.wholeSecond) || !Number.isFinite(rightParts.wholeSecond)) return null;
+        if (leftParts.wholeSecond !== rightParts.wholeSecond) return leftParts.wholeSecond > rightParts.wholeSecond ? 1 : -1;
+        const precision = Math.max(leftParts.fraction.length, rightParts.fraction.length);
         for (let index = 0; index < precision; index++) {
-            const recordDigit = recordParts.fraction.charCodeAt(index) || 48;
-            const deletedDigit = deletedParts.fraction.charCodeAt(index) || 48;
-            if (recordDigit !== deletedDigit) return recordDigit > deletedDigit;
+            const leftDigit = leftParts.fraction.charCodeAt(index) || 48;
+            const rightDigit = rightParts.fraction.charCodeAt(index) || 48;
+            if (leftDigit !== rightDigit) return leftDigit > rightDigit ? 1 : -1;
         }
-        return false;
+        return 0;
+    }
+
+    _isRecordNewerThanTombstone(record, deletedAt) {
+        return !!record && this._compareIsoTimestamps(record.updated_at, deletedAt) > 0;
     }
 
     _reconcileQueueWithMergeResult(mergedData, failedTables) {
@@ -813,6 +868,15 @@ export class SyncService {
 
             const tableMerged = mergedData[table] || [];
             const mergedRecord = tableMerged.find(r => String(r[keyField]) === String(keyValue));
+
+            if (operation === 'delete' && !isValidStrictIso8601(queueItem.tombstoneDeletedAt)) {
+                const matchingTombstone = (mergedData.deleted_records || [])
+                    .filter(record => record.table_name === table && String(record.record_id) === String(keyValue))
+                    .map(record => record.deleted_at)
+                    .filter(timestamp => isValidStrictIso8601(timestamp))
+                    .sort((a, b) => Date.parse(b) - Date.parse(a))[0];
+                if (matchingTombstone) queueItem.tombstoneDeletedAt = matchingTombstone;
+            }
 
             if (operation === 'delete' && this._isRecordNewerThanTombstone(mergedRecord, queueItem.tombstoneDeletedAt)) {
                 console.log(`[SYNC] 🧹 Elavult tombstone-törlés eltávolítva a queue-ból: ${table} / ${keyValue}`);
@@ -843,7 +907,9 @@ export class SyncService {
             return true;
         });
 
-        if (prunedCount > 0) {
+        if (prunedCount > 0 || this._syncQueue.some(item =>
+            item.operation === 'delete' && isValidStrictIso8601(item.tombstoneDeletedAt)
+        )) {
             this._saveSyncQueue();
         }
     }
@@ -1338,29 +1404,30 @@ export class SyncService {
         const keyMap = {};
         const keyField = table === 'months' ? 'month' : 'id';
 
-        // Helyi adatok betöltése
         localItems.forEach(item => {
             const key = item[keyField];
             if (key !== undefined && key !== null) {
-                keyMap[key] = { 
-                    ...item, 
+                keyMap[key] = {
+                    ...item,
                     _source: 'local',
                     _updated_at: item.updated_at || item.timestamp || new Date().toISOString()
                 };
             }
         });
 
-        // Felhő adatok összefésülése (frissebb nyer)
         cloudItems.forEach(item => {
             const key = item[keyField];
             if (key === undefined || key === null) return;
 
             if (keyMap[key]) {
                 const isDiff = this._isRecordDifferent(keyMap[key], item);
-                const localTime = new Date(keyMap[key]._updated_at || 0);
-                const cloudTime = new Date(item.updated_at || item.timestamp || 0);
+                const localTimestamp = keyMap[key]._updated_at || 0;
+                const cloudTimestamp = item.updated_at || item.timestamp || 0;
+                const localTime = new Date(localTimestamp);
+                const cloudTime = new Date(cloudTimestamp);
+                const preciseComparison = this._compareIsoTimestamps(cloudTimestamp, localTimestamp);
+                const timeComparison = preciseComparison ?? (cloudTime > localTime ? 1 : cloudTime < localTime ? -1 : 0);
 
-                // Handle plugin_records schema_version protection: local higher version wins over stale cloud version
                 if (table === 'plugin_records') {
                     const localVer = Number(keyMap[key].schema_version || 1);
                     const cloudVer = Number(item.schema_version || 1);
@@ -1372,18 +1439,17 @@ export class SyncService {
 
                 if (isDiff) {
                     const label = keyMap[key].name || keyMap[key].item || keyMap[key].comment || key;
-                    const resLabel = cloudTime > localTime ? 'Felhő nyert (frissebb)' : 'Helyi nyert (frissebb)';
-                    
-                    // Valódi ütközés: Mindkét fél módosított az utolsó sikeres szinkron óta, és a tábla nem a deleted_records
-                    const isRealConflict = this.lastSyncTime && 
-                                           (localTime > this.lastSyncTime) && 
-                                           (cloudTime > this.lastSyncTime) &&
-                                           table !== 'deleted_records';
+                    const resLabel = timeComparison > 0 ? 'Felhő nyert (frissebb)' : 'Helyi nyert (frissebb)';
+                    const localAfterSync = this.lastSyncTime
+                        ? (this._compareIsoTimestamps(localTimestamp, this.lastSyncTime) ?? (localTime > new Date(this.lastSyncTime))) > 0
+                        : false;
+                    const cloudAfterSync = this.lastSyncTime
+                        ? (this._compareIsoTimestamps(cloudTimestamp, this.lastSyncTime) ?? (cloudTime > new Date(this.lastSyncTime))) > 0
+                        : false;
+                    const isRealConflict = !!this.lastSyncTime && localAfterSync && cloudAfterSync && table !== 'deleted_records';
 
                     if (isRealConflict) {
-                        if (!this.unresolvedConflicts) {
-                            this.unresolvedConflicts = [];
-                        }
+                        if (!this.unresolvedConflicts) this.unresolvedConflicts = [];
                         this.unresolvedConflicts.push({
                             table,
                             key,
@@ -1402,393 +1468,28 @@ export class SyncService {
                     }
                 }
 
-                if (cloudTime > localTime) {
-                    // Felhő frissebb → felülírjuk a helyit
-                    keyMap[key] = { 
-                        ...item, 
-                        _source: 'merged (cloud wins)', 
+                if (timeComparison > 0) {
+                    keyMap[key] = {
+                        ...item,
+                        _source: 'merged (cloud wins)',
                         _updated_at: item.updated_at || new Date().toISOString()
                     };
-                } else if (cloudTime < localTime) {
-                    // Helyi frissebb → megtartjuk a helyit
+                } else if (timeComparison < 0) {
                     keyMap[key]._source = 'merged (local wins)';
                 } else {
-                    // Megegyező timestamp → nincs teendő
                     keyMap[key]._source = 'merged (identical)';
                 }
             } else {
-                // Nincs helyi → felhőből jön
-                keyMap[key] = { 
-                    ...item, 
+                keyMap[key] = {
+                    ...item,
                     _source: 'merged (from cloud)',
                     _updated_at: item.updated_at || new Date().toISOString()
                 };
             }
         });
 
-        // Map-ből tömb (belső mezőket megtartjuk a szelektív szinkronizációhoz)
-        for (const key in keyMap) {
-            merged.push(keyMap[key]);
-        }
-
+        for (const key in keyMap) merged.push(keyMap[key]);
         return merged;
-    }
-
-    /**
-     * Merged adatok mentése a helyi IndexedDB-be
-     */
-    async _saveMergedToLocal(mergedData) {
-        const app = this._getApp();
-        if (!app || !app.db) return;
-        if (!mergedData || typeof mergedData !== 'object') return;
-
-        const tableDefs = [
-            { name: 'items', key: 'id' },
-            { name: 'months', key: 'month' },
-            { name: 'entries', key: 'id' },
-            { name: 'templates', key: 'id' },
-            { name: 'reminders', key: 'id' },
-            { name: 'incomings', key: 'id' },
-            { name: 'incoming_senders', key: 'id' },
-            { name: 'works', key: 'id' },
-            { name: 'plugin_records', key: 'id' }
-        ];
-
-        for (const { name, key: keyField } of tableDefs) {
-            // KRITIKUS: csak a mergedData-ban explicit szereplő táblákat érintjük.
-            // Részleges mergedData (pl. csak items) NEM ürítheti a többi táblát.
-            if (!Object.prototype.hasOwnProperty.call(mergedData, name)) {
-                continue;
-            }
-
-            const data = Array.isArray(mergedData[name]) ? mergedData[name] : [];
-
-            // 1. Purge: CSAK ha van legalább egy merge-elt rekord.
-            // Üres tömb → NE töröljünk mindent (pull hiba / üres memória esetén adatvesztés lenne).
-            // A tombstone path már elvégzi a célzott _directDelete-et.
-            if (data.length > 0) {
-                const mergedKeySet = new Set(
-                    data
-                        .map(item => (item != null && item[keyField] != null ? String(item[keyField]) : null))
-                        .filter(Boolean)
-                );
-
-                try {
-                    const existingLocal = await app.db.getAll(name) || [];
-                    for (const localItem of existingLocal) {
-                        const localKey = localItem && localItem[keyField] != null
-                            ? String(localItem[keyField])
-                            : null;
-                        if (localKey && !mergedKeySet.has(localKey)) {
-                            console.log(`[SYNC] 🧹 Árva/törölt helyi rekord eltávolítása: ${name} / ${localKey}`);
-                            await app.db._directDelete(name, localItem[keyField]);
-                        }
-                    }
-                } catch (e) {
-                    console.warn(`[SYNC] Hiba a helyi árva rekordok törlésekor a(z) ${name} táblánál:`, e);
-                }
-            } else {
-                console.log(`[SYNC] ℹ️ ${name}: üres merge eredmény – helyi purge kihagyva (adatvesztés-védelem)`);
-            }
-
-            // 2. Mentjük a frissített / új rekordokat
-            for (const item of data) {
-                try {
-                    const { _source, _updated_at, ...record } = item;
-                    let cleanItem = record;
-
-                    if (name === 'works') {
-                        cleanItem = this._validateWorkRecordForSync(cleanItem);
-                    }
-
-                    if (!cleanItem.updated_at) {
-                        cleanItem.updated_at = new Date().toISOString();
-                    }
-                    await app.db.save(name, cleanItem);
-                } catch (e) {
-                    console.warn(`[SYNC] Helyi mentési hiba a(z) ${name} táblánál:`, e);
-                }
-            }
-        }
-    }
-
-    /**
-     * Memória és UI frissítése
-     */
-    async _reloadAndRender() {
-        const app = this._getApp();
-        if (!app) return;
-
-        try {
-            await Promise.all([
-                app.items?.load?.() || Promise.resolve(),
-                app.months?.load?.() || Promise.resolve(),
-                app.entries?.load?.() || Promise.resolve(),
-                app.templates?.load?.() || Promise.resolve(),
-                app.reminderManager?.load?.() || Promise.resolve(),
-                app.incomingManager?.load?.() || Promise.resolve(),
-                app.workLogManager?.load?.() || Promise.resolve(),
-                app.pluginStorageService?.load?.() || Promise.resolve()
-            ]);
-
-            app.updateReactStore?.();
-            app.updateReminderStatus?.();
-
-        } catch (e) {
-            console.warn('[SYNC] UI frissítési hiba:', e);
-        }
-    }
-
-    // ==================== INFORMÁCIÓS METÓDUSOK ====================
-
-    /**
-     * Szinkronizációs státusz lekérése
-     */
-    getStatus() {
-        const app = this._getApp();
-        return {
-            isSyncing: this.isSyncing,
-            lastSyncTime: this.lastSyncTime,
-            hasCloud: !!this.cloud?.client,
-            useCloud: this.config.useSupabase,
-            pendingChanges: this.offline?.getPendingCount?.() || 0,
-            hasApp: !!app,
-            syncResults: this.syncResults
-        };
-    }
-
-    /**
-     * Utolsó szinkronizációs eredmények
-     */
-    getLastResults() {
-        return this.syncResults;
-    }
-
-    /**
-     * Utolsó szinkronizációs riport (SyncReport)
-     */
-    getLastReport() {
-        return this.lastReport;
-    }
-
-    /**
-     * CloudSync újrainicializálása
-     */
-    reinit() {
-        this.cloud?.init();
-    }
-
-    /**
-     * Pusztán pull művelet (csak letöltés, merge nélkül)
-     */
-    async pullOnly(table) {
-        if (!this.cloud?.client || !this.config.useSupabase) return [];
-        
-        try {
-            const data = await this.cloud?.select(table);
-            return data;
-        } catch (err) {
-            console.warn(`[SYNC] Pull-only error from ${table}:`, err);
-            return [];
-        }
-    }
-
-    /**
-     * Pusztán push művelet (csak feltöltés, merge nélkül)
-     */
-    async pushOnly(table, data) {
-        if (table === 'works') {
-            try {
-                data = this._validateWorkRecordForSync(data);
-            } catch (error) {
-                console.error('[SYNC] Invalid Work Log record rejected before push-only:', error.message, data);
-                throw error;
-            }
-        }
-
-        if (!navigator.onLine) {
-            console.log(`[SYNC] Offline, push-only naplózva: ${table}`);
-            this.offline.addPendingChange(table, 'update', data);
-            return;
-        }
-
-        if (!this.cloud?.client || !this.config.useSupabase) return;
-
-        try {
-            await this.cloud?.upsert(table, data);
-            console.log(`[SYNC] Push-only ${table} successful`);
-        } catch (err) {
-            console.warn('[SYNC] Push-only error:', err);
-            this.offline.addPendingChange(table, 'update', data);
-            throw err;
-        }
-    }
-
-    _showConflictResolutionModal(conflicts) {
-        return new Promise((resolve, reject) => {
-            const modal = document.getElementById('conflictModal');
-            if (!modal) {
-                console.warn('[SYNC] Conflict modal not found, falling back to LWW');
-                resolve(conflicts.map(c => ({ ...c, resolvedValue: c.cloudTime > c.localTime ? 'cloud' : 'local' })));
-                return;
-            }
-
-            // Populate last sync time
-            const timeSpan = document.getElementById('conflictLastSyncTime');
-            if (timeSpan) {
-                timeSpan.textContent = this.lastSyncTime ? this.lastSyncTime.toLocaleString('hu-HU') : 'ismeretlen';
-            }
-
-            // Render conflicts list
-            const listContainer = document.getElementById('conflictList');
-            if (!listContainer) {
-                resolve(conflicts.map(c => ({ ...c, resolvedValue: c.cloudTime > c.localTime ? 'cloud' : 'local' })));
-                return;
-            }
-
-            listContainer.innerHTML = '';
-            
-            conflicts.forEach((conflict, idx) => {
-                const itemDiv = document.createElement('div');
-                itemDiv.className = 'border border-gray-200 rounded-[20px] p-4 bg-gray-50/50 space-y-3';
-                
-                const localDateStr = new Date(conflict.localTime).toLocaleString('hu-HU');
-                const cloudDateStr = new Date(conflict.cloudTime).toLocaleString('hu-HU');
-                const tableNameHu = this._getTableNameHu(conflict.table);
-                
-                itemDiv.innerHTML = `
-                    <div class="flex items-center justify-between">
-                        <span class="text-[10px] font-black uppercase px-2 py-1 bg-amber-100 text-amber-800 rounded-lg">${tableNameHu}</span>
-                        <span class="text-[10px] font-mono text-gray-400">ID: ${conflict.key}</span>
-                    </div>
-                    <div class="font-bold text-gray-800 text-xs">${conflict.label}</div>
-                    
-                    <div class="grid grid-cols-1 md:grid-cols-2 gap-3 mt-2 text-xs">
-                        <!-- Local choice -->
-                        <label class="flex items-start gap-3 p-3 bg-white border border-gray-100 rounded-xl hover:border-amber-500 cursor-pointer transition">
-                            <input type="radio" name="conflict_${idx}" value="local" checked class="mt-0.5 text-amber-500 focus:ring-amber-500">
-                            <div class="space-y-1">
-                                <span class="font-bold text-indigo-600 block">Helyi verzió</span>
-                                <span class="text-[9px] text-gray-400 block">${localDateStr}</span>
-                                <span class="text-gray-600 block truncate max-w-[200px]" title='${this._getRecordSummary(conflict.localItem)}'>
-                                    ${this._getRecordSummary(conflict.localItem)}
-                                </span>
-                            </div>
-                        </label>
-                        
-                        <!-- Cloud choice -->
-                        <label class="flex items-start gap-3 p-3 bg-white border border-gray-100 rounded-xl hover:border-amber-500 cursor-pointer transition">
-                            <input type="radio" name="conflict_${idx}" value="cloud" class="mt-0.5 text-amber-500 focus:ring-amber-500">
-                            <div class="space-y-1">
-                                <span class="font-bold text-emerald-600 block">Felhő verzió</span>
-                                <span class="text-[9px] text-gray-400 block">${cloudDateStr}</span>
-                                <span class="text-gray-600 block truncate max-w-[200px]" title='${this._getRecordSummary(conflict.cloudItem)}'>
-                                    ${this._getRecordSummary(conflict.cloudItem)}
-                                </span>
-                            </div>
-                        </label>
-                    </div>
-                `;
-                listContainer.appendChild(itemDiv);
-            });
-
-            // Show modal
-            modal.classList.remove('hidden');
-
-            const btnKeepAllLocal = document.getElementById('btnKeepAllLocal');
-            const btnKeepAllCloud = document.getElementById('btnKeepAllCloud');
-            const btnResolveConflicts = document.getElementById('btnResolveConflicts');
-            const btnCloseConflictModal = document.getElementById('btnCloseConflictModal');
-
-            const handleKeepAll = (side) => {
-                conflicts.forEach((_, idx) => {
-                    const radios = document.getElementsByName(`conflict_${idx}`);
-                    radios.forEach(r => {
-                        if (r.value === side) r.checked = true;
-                    });
-                });
-            };
-
-            const keepLocalHandler = () => handleKeepAll('local');
-            const keepCloudHandler = () => handleKeepAll('cloud');
-            
-            const resolveHandler = () => {
-                const resolved = conflicts.map((conflict, idx) => {
-                    const radios = document.getElementsByName(`conflict_${idx}`);
-                    let chosen = 'local';
-                    radios.forEach(r => {
-                        if (r.checked) chosen = r.value;
-                    });
-                    return {
-                        ...conflict,
-                        resolvedValue: chosen
-                    };
-                });
-                cleanup();
-                resolve(resolved);
-            };
-
-            const closeHandler = () => {
-                cleanup();
-                reject(new Error('A felhasználó megszakította a szinkronizációt az ütközések miatt.'));
-            };
-
-            const cleanup = () => {
-                modal.classList.add('hidden');
-                btnKeepAllLocal?.removeEventListener('click', keepLocalHandler);
-                btnKeepAllCloud?.removeEventListener('click', keepCloudHandler);
-                btnResolveConflicts?.removeEventListener('click', resolveHandler);
-                btnCloseConflictModal?.removeEventListener('click', closeHandler);
-            };
-
-            btnKeepAllLocal?.addEventListener('click', keepLocalHandler);
-            btnKeepAllCloud?.addEventListener('click', keepCloudHandler);
-            btnResolveConflicts?.addEventListener('click', resolveHandler);
-            btnCloseConflictModal?.addEventListener('click', closeHandler);
-        });
-    }
-
-    _applyConflictResolutions(mergedData, resolutions) {
-        resolutions.forEach(res => {
-            const { table, key, resolvedValue, localItem, cloudItem } = res;
-            const items = mergedData[table] || [];
-            const keyField = table === 'months' ? 'month' : 'id';
-            
-            const index = items.findIndex(item => item[keyField] === key);
-            if (index !== -1) {
-                if (resolvedValue === 'local') {
-                    items[index] = {
-                        ...localItem,
-                        _source: 'merged (local wins)',
-                        _updated_at: new Date().toISOString()
-                    };
-                    this.currentSyncConflicts.push({
-                        table,
-                        key,
-                        label: res.label,
-                        localTime: res.localTime,
-                        cloudTime: res.cloudTime,
-                        resolvedBy: 'local',
-                        resolution: 'Helyi nyert (felhasználó döntése)'
-                    });
-                } else {
-                    items[index] = {
-                        ...cloudItem,
-                        _source: 'merged (cloud wins)',
-                        _updated_at: new Date().toISOString()
-                    };
-                    this.currentSyncConflicts.push({
-                        table,
-                        key,
-                        label: res.label,
-                        localTime: res.localTime,
-                        cloudTime: res.cloudTime,
-                        resolvedBy: 'cloud',
-                        resolution: 'Felhő nyert (felhasználó döntése)'
-                    });
-                }
-            }
-        });
     }
 
     _getTableNameHu(table) {
