@@ -3,6 +3,7 @@ import test from 'node:test';
 import { JSDOM } from 'jsdom';
 import { SyncService } from '../js/sync-service.js';
 import { Database, ItemManager, MonthManager } from '../js/oop-core.js';
+import { WorkLogManager } from '../js/work-log.js';
 
 const dom = new JSDOM('<!DOCTYPE html><html><body></body></html>', {
     url: 'http://localhost/'
@@ -284,7 +285,7 @@ test('offline Database.delete carries its exact tombstone timestamp into the que
     database.save = async (table, record) => saved.push({ table, ...record });
     database._directDelete = async (table, key) => deleted.push({ table, key });
 
-    await database.delete('items', 'offline-delete');
+    const returnedDeletedAt = await database.delete('items', 'offline-delete');
 
     assert.equal(saved.length, 1);
     assert.equal(saved[0].table, 'deleted_records');
@@ -292,6 +293,7 @@ test('offline Database.delete carries its exact tombstone timestamp into the que
     assert.equal(queued[0][0], 'delete');
     assert.equal(queued[0][5], saved[0].deleted_at);
     assert.equal(saved[0].updated_at, saved[0].deleted_at);
+    assert.equal(returnedDeletedAt, saved[0].deleted_at);
     assert.deepEqual(deleted, [{ table: 'items', key: 'offline-delete' }]);
 });
 
@@ -303,6 +305,29 @@ test('Database.delete does not remove a local row when tombstone persistence fai
     database._directDelete = async () => { directDeleteCalls++; };
     await assert.rejects(database.delete('works', 'work-tombstone-failure'), /simulated tombstone write failure/);
     assert.equal(directDeleteCalls, 0);
+});
+
+test('WorkLogManager forwards the exact Database tombstone timestamp to SyncService', async () => {
+    const deletedAt = '2026-11-22T10:00:00.000500Z';
+    const pushes = [];
+    const db = {
+        async delete(table, id) {
+            assert.equal(table, 'works');
+            assert.equal(id, 'work-delete');
+            return deletedAt;
+        },
+        async getAll(table) {
+            assert.equal(table, 'works');
+            return [];
+        }
+    };
+    const syncService = {
+        isMuted: false,
+        async push(...args) { pushes.push(args); }
+    };
+    const manager = new WorkLogManager(db, syncService);
+    await manager.delete('work-delete');
+    assert.deepEqual(pushes, [['works', 'work-delete', true, 'id', false, deletedAt]]);
 });
 
 test('queue coalescing preserves a known tombstone timestamp when a later delete omits it', () => {
