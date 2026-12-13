@@ -22,14 +22,10 @@ DECLARE
     ];
     v_table TEXT;
     v_unexpected TEXT[];
+    v_has_rows BOOLEAN := FALSE;
+    v_table_has_rows BOOLEAN;
     v_owner_id CONSTANT UUID := '10a6f030-ed87-4e7a-971c-53785e0be9aa'::uuid;
 BEGIN
-    IF NOT EXISTS (SELECT 1 FROM auth.users WHERE id = v_owner_id) THEN
-        RAISE EXCEPTION
-            'Owner-scope migration stopped: provisioned Auth user % does not exist',
-            v_owner_id;
-    END IF;
-
     SELECT array_agg(tablename ORDER BY tablename)
       INTO v_unexpected
       FROM pg_tables
