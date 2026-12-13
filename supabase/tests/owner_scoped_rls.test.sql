@@ -3,7 +3,7 @@
 
 BEGIN;
 CREATE EXTENSION IF NOT EXISTS pgtap WITH SCHEMA extensions;
-SELECT extensions.plan(75);
+SELECT extensions.plan(78);
 
 -- pgTAP functions are called while simulating the authenticated role below.
 GRANT USAGE ON SCHEMA extensions TO authenticated;
@@ -377,6 +377,40 @@ SELECT extensions.ok(
          WHERE COALESCE(settings_json, '{}'::jsonb) ? 'ai_api_key'
     ),
     'legacy AI API keys are removed from cloud settings'
+);
+
+SELECT extensions.ok(
+    EXISTS (
+        SELECT 1 FROM information_schema.columns
+         WHERE table_schema = 'public'
+           AND table_name = 'entries'
+           AND column_name = 'isStorno'
+           AND data_type = 'boolean'
+           AND column_default = 'false'
+    ),
+    'entries.isStorno exists as BOOLEAN DEFAULT FALSE'
+);
+SELECT extensions.ok(
+    EXISTS (
+        SELECT 1 FROM information_schema.columns
+         WHERE table_schema = 'public'
+           AND table_name = 'incomings'
+           AND column_name = 'isStorno'
+           AND data_type = 'boolean'
+           AND column_default = 'false'
+    ),
+    'incomings.isStorno exists as BOOLEAN DEFAULT FALSE'
+);
+SELECT extensions.ok(
+    EXISTS (
+        SELECT 1 FROM information_schema.columns
+         WHERE table_schema = 'public'
+           AND table_name = 'plugin_fuel_logs'
+           AND column_name = 'paymentMethod'
+           AND data_type = 'text'
+           AND column_default LIKE '%Kártya%'
+    ),
+    'plugin_fuel_logs.paymentMethod exists as TEXT DEFAULT Kártya'
 );
 SELECT extensions.ok(
     (SELECT relrowsecurity FROM pg_class WHERE oid = 'public.plugin_fuel_logs'::regclass),
