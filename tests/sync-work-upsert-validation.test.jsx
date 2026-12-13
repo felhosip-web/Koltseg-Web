@@ -88,6 +88,7 @@ test('SyncService.processQueue drops invalid Work Log upserts without blocking v
     const deletes = [];
     syncService.cloud.upsert = async (table, data) => upserts.push({ table, data });
     syncService.cloud.pull = async () => [];
+    syncService.cloud.pullByKey = async () => [];
     syncService.cloud.delete = async (...args) => deletes.push(args);
     syncService._syncQueue = [
         {
