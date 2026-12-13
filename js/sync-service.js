@@ -4,7 +4,7 @@
 import { CloudSync } from './oop-core.js';
 import { generateUUID, isValidUUID } from './uuid-utils.js';
 import { SyncReport } from './sync-report.js';
-import { validateWorkRecord } from './utils/work-validation.js';
+import { validateWorkRecord, isValidStrictIso8601 } from './utils/work-validation.js';
 
 // Only non-secret preferences are eligible for cloud synchronization.
 // AI credentials remain device-local and must never enter app_settings.
@@ -311,7 +311,7 @@ export class SyncService {
     /**
      * Művelet hozzáadása a queue-hoz
      */
-    addToQueue(operation, data, table, priority = 'normal', customKey = null) {
+    addToQueue(operation, data, table, priority = 'normal', customKey = null, tombstoneDeletedAt = null) {
         if (this.isMuted) {
             return null;
         }
@@ -348,6 +348,7 @@ export class SyncService {
                 customKey: resolvedKeyField,
                 priority,
                 timestamp: new Date().toISOString(),
+                tombstoneDeletedAt: operation === 'delete' ? (tombstoneDeletedAt || this._syncQueue[existingIndex].tombstoneDeletedAt || null) : null,
                 status: 'pending',
                 retryCount: 0
             };
@@ -363,6 +364,7 @@ export class SyncService {
             customKey: resolvedKeyField,
             priority, // 'high', 'normal', 'low'
             timestamp: new Date().toISOString(),
+            tombstoneDeletedAt: operation === 'delete' ? tombstoneDeletedAt : null,
             retryCount: 0,
             status: 'pending' // 'pending', 'processing', 'done', 'failed'
         };
@@ -769,6 +771,29 @@ export class SyncService {
      * A várakozási sor (queue) egyeztetése a felhőből összefésült (merged) adatokkal.
      * Ha a felhőbeli állapot frissebb volt (cloud wins), a régebbi helyi queue elem elavulttá válik és törlésre kerül.
      */
+    _isRecordNewerThanTombstone(record, deletedAt) {
+        if (!record || !isValidStrictIso8601(deletedAt) || !isValidStrictIso8601(record.updated_at)) {
+            return false;
+        }
+        const toParts = value => {
+            const match = value.match(/^(\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2})(?:\\.(\\d+))?(Z|[+-]\\d{2}:\\d{2})$/);
+            return match ? { wholeSecond: Date.parse(`${match[1]}${match[3]}`), fraction: match[2] || '' } : null;
+        };
+        const recordParts = toParts(record.updated_at);
+        const deletedParts = toParts(deletedAt);
+        if (!recordParts || !deletedParts) return false;
+        if (recordParts.wholeSecond !== deletedParts.wholeSecond) {
+            return recordParts.wholeSecond > deletedParts.wholeSecond;
+        }
+        const precision = Math.max(recordParts.fraction.length, deletedParts.fraction.length);
+        for (let index = 0; index < precision; index++) {
+            const recordDigit = recordParts.fraction.charCodeAt(index) || 48;
+            const deletedDigit = deletedParts.fraction.charCodeAt(index) || 48;
+            if (recordDigit !== deletedDigit) return recordDigit > deletedDigit;
+        }
+        return false;
+    }
+
     _reconcileQueueWithMergeResult(mergedData, failedTables) {
         if (!mergedData || typeof mergedData !== 'object') return;
 
@@ -788,6 +813,12 @@ export class SyncService {
 
             const tableMerged = mergedData[table] || [];
             const mergedRecord = tableMerged.find(r => String(r[keyField]) === String(keyValue));
+
+            if (operation === 'delete' && this._isRecordNewerThanTombstone(mergedRecord, queueItem.tombstoneDeletedAt)) {
+                console.log(`[SYNC] 🧹 Elavult tombstone-törlés eltávolítva a queue-ból: ${table} / ${keyValue}`);
+                prunedCount++;
+                return false;
+            }
 
             if (operation === 'create' || operation === 'update') {
                 if (mergedRecord) {
@@ -959,10 +990,18 @@ export class SyncService {
                     }
 
                     const keyField = targetTable === 'months' ? 'month' : 'id';
+                    const targetRecords = mergedData[targetTable];
+                    const targetRecord = Array.isArray(targetRecords)
+                        ? targetRecords.find(item => item && String(item[keyField]) === String(targetId))
+                        : null;
+                    if (this._isRecordNewerThanTombstone(targetRecord, tombstone.deleted_at)) {
+                        console.log(`[SYNC] ♻️ Újabb rekord megőrizve a régebbi tombstone ellenére: ${targetTable} / ${targetId}`);
+                        continue;
+                    }
                     
                     // Kiszűrjük a mergedData-ból
-                    if (mergedData[targetTable]) {
-                        mergedData[targetTable] = mergedData[targetTable].filter(item => String(item[keyField]) !== String(targetId));
+                    if (targetRecords) {
+                        mergedData[targetTable] = targetRecords.filter(item => String(item[keyField]) !== String(targetId));
                     }
                     
                     // Fizikailag töröljük a helyi IndexedDB-ből is
@@ -983,7 +1022,7 @@ export class SyncService {
                             const deletePayload = targetTable === 'months'
                                 ? { month: targetId }
                                 : { id: targetId };
-                            this.addToQueue('delete', deletePayload, targetTable, 'high', keyField);
+                            this.addToQueue('delete', deletePayload, targetTable, 'high', keyField, tombstone.deleted_at);
                         } catch (e) {
                             console.warn(`[SYNC] Hiba a tombstone felhő-törlés queue-ba írása közben (${targetTable}/${targetId}):`, e);
                         }
@@ -1214,7 +1253,7 @@ export class SyncService {
 
         switch (table) {
             case 'items': return app.items?.items || [];
-            case 'months': return app.months?.months?.map(m => ({ month: m })) || [];
+            case 'months': return app.months?.monthRecords || app.months?.months?.map(m => ({ month: m })) || [];
             case 'entries': return app.entries?.entries || [];
             case 'templates': return app.templates?.templates || [];
             case 'reminders': return app.reminderManager?.reminders || [];
