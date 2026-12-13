@@ -448,7 +448,7 @@ test('legacy delete queue hydrates its timestamp and preserves a newer cloud rec
 
 test('_mergeTable uses the full-precision ISO checkpoint to detect sub-millisecond conflicts', () => {
     const { syncService } = createHarness();
-    syncService.lastSyncTime = '2026-11-22T10:00:00.000000Z';
+    syncService.lastSyncTimeIso = '2026-11-22T10:00:00.000000Z';
     const local = { id: 'checkpoint-precision', value: 'local', updated_at: '2026-11-22T10:00:00.000100Z' };
     const cloud = { id: 'checkpoint-precision', value: 'cloud', updated_at: '2026-11-22T10:00:00.000500Z' };
     syncService._mergeTable([local], [cloud], 'items');
