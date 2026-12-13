@@ -460,7 +460,11 @@ export class SyncService {
             return { processed: 0, succeeded: 0, failed: 0, pending: this._syncQueue.length };
         }
 
-        await this._hydrateDeleteQueueTimestamps();
+        if (this._syncQueue.some(item =>
+            item.operation === 'delete' && !isValidStrictIso8601(item.tombstoneDeletedAt)
+        )) {
+            await this._hydrateDeleteQueueTimestamps();
+        }
 
         const pending = this._syncQueue.filter(item => {
             if (item.status !== 'pending' && item.status !== 'failed') return false;
