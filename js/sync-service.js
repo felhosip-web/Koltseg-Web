@@ -639,9 +639,7 @@ export class SyncService {
                 const keyValue = typeof data === 'object' && data !== null
                     ? (data[customKey] ?? data.month ?? data.id)
                     : data;
-                const cloudRows = typeof this.cloud.pullByKey === 'function'
-                    ? await this.cloud.pullByKey(table, customKey, keyValue)
-                    : await this.cloud.pull(table); // compatibility for isolated test doubles
+                const cloudRows = await this.cloud.pullByKey(table, customKey, keyValue);
                 if (!Array.isArray(cloudRows)) {
                     return { success: false, error: `Unable to verify cloud row before deleting ${table}` };
                 }
@@ -775,9 +773,7 @@ export class SyncService {
                 const keyValue = typeof data === 'object' && data !== null
                     ? (data[customKey] ?? data.month ?? data.id)
                     : data;
-                const cloudRows = typeof this.cloud.pullByKey === 'function'
-                    ? await this.cloud.pullByKey(storeName, customKey, keyValue)
-                    : await this.cloud.pull(storeName); // compatibility for isolated test doubles
+                const cloudRows = await this.cloud.pullByKey(storeName, customKey, keyValue);
                 if (!Array.isArray(cloudRows)) throw new Error(`Unable to verify cloud row before deleting ${storeName}`);
                 const cloudRecord = cloudRows.find(record =>
                     String(record[customKey] ?? record.month ?? record.id) === String(keyValue)
