@@ -388,7 +388,7 @@ test('offline push stores the supplied tombstone timestamp on delete queue items
 
 test('legacy delete queue hydrates its timestamp and preserves a newer cloud record', async () => {
     const newerRecord = { id: 'legacy-recreated', name: 'Newer', updated_at: T3 };
-    const { syncService, cloudTables, cloudDeletes } = createHarness({
+    const { syncService, db, cloudTables, cloudDeletes } = createHarness({
         items: [newerRecord],
         deleted_records: [tombstone('items', 'legacy-recreated', T2)]
     });
