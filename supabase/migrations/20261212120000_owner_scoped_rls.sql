@@ -1,10 +1,10 @@
 -- Single-owner data isolation for Koltseg-Web.
 -- Owner: felhosip@gmail.com (10a6f030-ed87-4e7a-971c-53785e0be9aa)
 --
--- This migration intentionally stops if application tables contain rows.
--- The live project was audited as empty before preparing this migration. If
--- records are added before deployment, review and map them explicitly first;
--- never silently assign unknown data to the owner.
+-- Existing application rows are preserved and assigned to the sole
+-- provisioned owner. The migration locks every known application table before
+-- changing ownership, so no concurrent write can escape the owner assignment.
+-- The owner Auth account must exist before this migration is deployed.
 
 DO $$
 DECLARE
@@ -21,9 +21,15 @@ DECLARE
         'plugin_mileage_saved_trips', 'plugin_calc_history'
     ];
     v_table TEXT;
-    v_count BIGINT;
     v_unexpected TEXT[];
+    v_owner_id CONSTANT UUID := '10a6f030-ed87-4e7a-971c-53785e0be9aa'::uuid;
 BEGIN
+    IF NOT EXISTS (SELECT 1 FROM auth.users WHERE id = v_owner_id) THEN
+        RAISE EXCEPTION
+            'Owner-scope migration stopped: provisioned Auth user % does not exist',
+            v_owner_id;
+    END IF;
+
     SELECT array_agg(tablename ORDER BY tablename)
       INTO v_unexpected
       FROM pg_tables
@@ -57,18 +63,12 @@ BEGIN
         END IF;
     END LOOP;
 
-    FOREACH v_table IN ARRAY v_all_tables LOOP
-        IF to_regclass(format('public.%I', v_table)) IS NOT NULL THEN
-            EXECUTE format('SELECT count(*) FROM public.%I', v_table) INTO v_count;
-            IF v_count > 0 THEN
-                RAISE EXCEPTION
-                    'Owner-scope migration stopped: public.% contains % rows. Review ownership before migration.',
-                    v_table, v_count;
-            END IF;
-        END IF;
-    END LOOP;
+    -- Existing rows are intentionally retained. The ADD COLUMN ... DEFAULT
+    -- statements below assign them to the one owner after these locks are held.
+    -- The migration runner wraps this complete file in one transaction, so the
+    -- locks survive both DO blocks and all ownership/policy DDL until COMMIT.
 END
-$$;
+$;
 
 -- The eleven standard application tables and any legacy plugin tables that
 -- still exist in a deployment are tied to the one provisioned Auth user.
@@ -102,8 +102,12 @@ BEGIN
 END
 $$;
 
--- plugin_records already has user_id. Make its owner explicit and immutable
--- at the database boundary; the existing user_id index is retained.
+-- plugin_records already has user_id. Preserve its rows but bind all
+-- existing records to the sole application owner before enforcing NOT NULL.
+UPDATE public.plugin_records
+   SET user_id = '10a6f030-ed87-4e7a-971c-53785e0be9aa'::uuid
+ WHERE user_id IS DISTINCT FROM '10a6f030-ed87-4e7a-971c-53785e0be9aa'::uuid;
+
 ALTER TABLE public.plugin_records
     ALTER COLUMN user_id SET DEFAULT '10a6f030-ed87-4e7a-971c-53785e0be9aa'::uuid;
 
@@ -125,7 +129,25 @@ BEGIN
             ON DELETE RESTRICT;
     END IF;
 END
-$$;
+$;
+
+-- Remove any legacy AI credential from cloud settings during the same
+-- transaction that installs owner-only access. Advance updated_at beyond both
+-- the current row and any tombstone so the stale-write trigger cannot suppress
+-- this security cleanup.
+UPDATE public.app_settings AS settings
+   SET settings_json = COALESCE(settings.settings_json, '{}'::jsonb) - 'ai_api_key',
+       updated_at = GREATEST(
+           COALESCE(settings.updated_at, '-infinity'::timestamptz),
+           NOW(),
+           COALESCE((
+               SELECT MAX(tombstone.deleted_at)
+                 FROM public.deleted_records AS tombstone
+                WHERE tombstone.table_name = 'app_settings'
+                  AND tombstone.record_id = settings.id
+           ), '-infinity'::timestamptz)
+       ) + INTERVAL '1 millisecond'
+ WHERE COALESCE(settings.settings_json, '{}'::jsonb) ? 'ai_api_key';
 
 -- Remove every previous policy (including permissive legacy policies), then
 -- recreate four explicit operation policies for the single owner only.
