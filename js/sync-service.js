@@ -563,7 +563,7 @@ export class SyncService {
                 .filter(record => record.table_name === item.table && String(record.record_id) === String(keyValue))
                 .map(record => record.deleted_at)
                 .filter(timestamp => isValidStrictIso8601(timestamp))
-                .sort((a, b) => Date.parse(b) - Date.parse(a));
+                .sort((a, b) => this._compareIsoTimestamps(b, a) ?? (Date.parse(b) - Date.parse(a)));
             if (matching.length > 0) {
                 item.tombstoneDeletedAt = matching[0];
                 changed = true;
