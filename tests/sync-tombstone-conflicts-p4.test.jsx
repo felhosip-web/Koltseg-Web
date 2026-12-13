@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { JSDOM } from 'jsdom';
 import { SyncService } from '../js/sync-service.js';
-import { Database, MonthManager } from '../js/oop-core.js';
+import { Database, ItemManager, MonthManager } from '../js/oop-core.js';
 
 const dom = new JSDOM('<!DOCTYPE html><html><body></body></html>', {
     url: 'http://localhost/'
@@ -349,4 +349,68 @@ test('a month preserved by an older tombstone survives the second full sync', as
     assert.equal(secondSync.status, 'success');
     assert.deepEqual(await db.getAll('months'), [{ month: '2026-11', updated_at: T3 }]);
     assert.equal(cloudDeletes.some(item => item.table === 'months' && item.key === '2026-11'), false);
+});
+
+
+test('ItemManager propagates matching item and entry tombstone timestamps to delete queue producers', async () => {
+    const itemDeletedAt = '2026-11-22T10:00:00.000500Z';
+    const entryDeletedAt = '2026-11-22T10:00:00.000700Z';
+    const queuedPushes = [];
+    const db = {
+        async deleteItemWithEntries() {},
+        async getAll(table) {
+            if (table !== 'deleted_records') return [];
+            return [
+                { table_name: 'items', record_id: 'item-1', deleted_at: itemDeletedAt },
+                { table_name: 'entries', record_id: 'entry-1', deleted_at: entryDeletedAt }
+            ];
+        }
+    };
+    const syncService = { async push(...args) { queuedPushes.push(args); } };
+    const entryManager = { entries: [{ id: 'entry-1', itemId: 'item-1' }] };
+    const manager = new ItemManager(db, syncService, entryManager);
+    manager.items = [{ id: 'item-1', name: 'Test' }];
+    await manager.delete('item-1');
+    assert.deepEqual(queuedPushes.map(args => [args[0], args[1], args[5]]), [
+        ['items', 'item-1', itemDeletedAt],
+        ['entries', 'entry-1', entryDeletedAt]
+    ]);
+});
+
+test('offline push stores the supplied tombstone timestamp on delete queue items', async () => {
+    const { syncService } = createHarness();
+    Object.defineProperty(globalThis.navigator, 'onLine', { configurable: true, get: () => false });
+    await syncService.push('items', 'offline-item', true, 'id', false, T2);
+    assert.equal(syncService._syncQueue.length, 1);
+    assert.equal(syncService._syncQueue[0].tombstoneDeletedAt, T2);
+    Object.defineProperty(globalThis.navigator, 'onLine', { configurable: true, get: () => true });
+});
+
+test('legacy delete queue hydrates its timestamp and preserves a newer cloud record', async () => {
+    const newerRecord = { id: 'legacy-recreated', name: 'Newer', updated_at: T3 };
+    const { syncService, cloudTables, cloudDeletes } = createHarness({
+        items: [newerRecord],
+        deleted_records: [tombstone('items', 'legacy-recreated', T2)]
+    });
+    syncService.addToQueue('delete', { id: 'legacy-recreated' }, 'items', 'high', 'id');
+    assert.equal(syncService._syncQueue[0].tombstoneDeletedAt, null);
+    const result = await syncService.processQueue();
+    assert.equal(result.succeeded, 1);
+    assert.equal(syncService._syncQueue.length, 0);
+    assert.deepEqual(cloudTables.items, [newerRecord]);
+    assert.deepEqual(cloudDeletes, []);
+});
+
+test('_mergeTable selects records using sub-millisecond timestamp precision', () => {
+    const { syncService } = createHarness();
+    const local = { id: 'precision', value: 'local', updated_at: '2026-11-22T10:00:00.000100Z' };
+    const cloud = { id: 'precision', value: 'cloud', updated_at: '2026-11-22T10:00:00.000500Z' };
+    const cloudWins = syncService._mergeTable([local], [cloud], 'items');
+    assert.equal(cloudWins[0].value, 'cloud');
+    assert.equal(cloudWins[0]._source, 'merged (cloud wins)');
+    const localWins = syncService._mergeTable([cloud], [local], 'items');
+    assert.equal(localWins[0].value, 'cloud');
+    assert.equal(localWins[0]._source, 'merged (local wins)');
+    assert.equal(syncService._compareIsoTimestamps('2026-11-22T11:00:00.000500+01:00', '2026-11-22T10:00:00.000500Z'), 0);
+    assert.equal(syncService._compareIsoTimestamps('2026-11-22T10:00:00.000500Z', '2026-11-22T10:00:00.000500Z'), 0);
 });
