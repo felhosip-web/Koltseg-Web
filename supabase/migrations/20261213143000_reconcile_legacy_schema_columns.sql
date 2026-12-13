@@ -1,4 +1,6 @@
 -- Reconcile three columns present in the canonical initial schema but
+-- Explicit transaction is required: Supabase CLI does not wrap migration files.
+BEGIN;
 -- missing from the hosted database. Keep the original column names, types,
 -- and defaults so existing application queries continue to work unchanged.
 --
@@ -51,3 +53,5 @@ BEGIN
     END IF;
 END
 $$;
+
+COMMIT;
