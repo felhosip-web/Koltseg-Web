@@ -1,6 +1,6 @@
 // js/work-log.js - v5.2.0 - Munka nyilvántartó modul (UUID)
 import { generateUUID } from './uuid-utils.js';
-import { validateWorkRecord } from './utils/work-validation.js';
+import { isValidStrictIso8601, validateWorkRecord } from './utils/work-validation.js';
 
 export class WorkLogManager {
     constructor(db, syncService) {
@@ -145,12 +145,17 @@ export class WorkLogManager {
      * Delete a work log entry
      */
     async delete(id) {
-        await this.db.delete('works', id);
+        const deletedAt = await this.db.delete('works', id);
+        const isMuted = this.syncService?.isMuted || this.syncService?.service?.isMuted;
+        if (!isMuted && !isValidStrictIso8601(deletedAt)) {
+            throw new Error('Work Log deletion was not recorded because its tombstone timestamp is missing.');
+        }
         await this.load();
-        if (this.syncService && typeof this.syncService.push === 'function') {
+        if (!isMuted && this.syncService && typeof this.syncService.push === 'function') {
             try {
-                await this.syncService.push('works', id, true);
+                await this.syncService.push('works', id, true, 'id', false, deletedAt);
             } catch (err) {
+                // The durable tombstone and queue entry remain available for retry.
                 console.warn('[WorkLogManager] Nem sikerült a törlést felhőbe szinkronizálni:', err);
             }
         }
