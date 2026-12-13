@@ -1681,7 +1681,7 @@ export class CloudSync {
     async pullByKey(storeName, keyField, keyValue) {
         if (!this.client || !this.config.useSupabase) return [];
         if (!['id', 'month'].includes(keyField)) {
-            throw new Error(\`Unsupported cloud lookup key: \${keyField}\`);
+            throw new Error(`Unsupported cloud lookup key: ${keyField}`);
         }
         await this.assertAuthenticated();
         const { data, error } = await this.client
