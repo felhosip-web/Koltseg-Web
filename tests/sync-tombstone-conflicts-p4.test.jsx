@@ -415,3 +415,16 @@ test('_mergeTable selects records using sub-millisecond timestamp precision', ()
     assert.equal(syncService._compareIsoTimestamps('2026-11-22T11:00:00.000500+01:00', '2026-11-22T10:00:00.000500Z'), 0);
     assert.equal(syncService._compareIsoTimestamps('2026-11-22T10:00:00.000500Z', '2026-11-22T10:00:00.000500Z'), 0);
 });
+
+
+test('delete queue without a recoverable tombstone is retained and never deletes cloud data', async () => {
+    const cloudRecord = { id: 'unsafe-delete', name: 'Must survive', updated_at: T3 };
+    const { syncService, cloudTables, cloudDeletes } = createHarness({ items: [cloudRecord] });
+    syncService.addToQueue('delete', { id: 'unsafe-delete' }, 'items', 'high', 'id');
+    const result = await syncService.processQueue();
+    assert.equal(result.failed, 1);
+    assert.equal(syncService._syncQueue.length, 1);
+    assert.equal(syncService._syncQueue[0].status, 'pending');
+    assert.deepEqual(cloudTables.items, [cloudRecord]);
+    assert.deepEqual(cloudDeletes, []);
+});
