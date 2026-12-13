@@ -986,6 +986,14 @@ export class ItemManager {
     async delete(id) {
         try {
             await this.db.deleteItemWithEntries(id);
+            const deletionTombstones = await this.db.getAll('deleted_records');
+            const getDeletionTimestamp = (table, recordId) => {
+                const matches = deletionTombstones
+                    .filter(record => record.table_name === table && String(record.record_id) === String(recordId))
+                    .map(record => record.deleted_at)
+                    .filter(timestamp => isValidStrictIso8601(timestamp));
+                return matches.sort((a, b) => Date.parse(b) - Date.parse(a))[0] || null;
+            };
             this.items = this.items.filter(i => i.id !== id);
 
             const entries = this.entryManager?.entries || [];
@@ -1017,9 +1025,9 @@ export class ItemManager {
             }
 
             // Push changes
-            await this.syncService.push('items', id, true);
+            await this.syncService.push('items', id, true, 'id', false, getDeletionTimestamp('items', id));
             for (const entry of entriesToDel) {
-                await this.syncService.push('entries', entry.id, true);
+                await this.syncService.push('entries', entry.id, true, 'id', false, getDeletionTimestamp('entries', entry.id));
 
                 // Track in tombstone (már a db.deleteItemWithEntries kezeli belül)
             }
