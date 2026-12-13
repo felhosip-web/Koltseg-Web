@@ -73,8 +73,10 @@ export class SyncService {
         // ===== ÚJ: LAST SYNC TIME PERSISTENCE =====
         try {
             const savedTime = localStorage.getItem('hmi_lastSyncTime');
-            this.lastSyncTime = savedTime || null;
+            this.lastSyncTimeIso = savedTime || null;
+            this.lastSyncTime = savedTime ? new Date(savedTime) : null;
         } catch (e) {
+            this.lastSyncTimeIso = null;
             this.lastSyncTime = null;
         }
         
@@ -1310,7 +1312,8 @@ export class SyncService {
             if (isFullSuccess) {
                 try {
                     localStorage.setItem('hmi_lastSyncTime', completionTime.toISOString());
-                    this.lastSyncTime = completionTime.toISOString();
+                    this.lastSyncTimeIso = completionTime.toISOString();
+                    this.lastSyncTime = completionTime;
                     results.checkpointUpdated = true;
                 } catch (e) {
                     console.warn('[SYNC] Nem sikerült elmenteni a hmi_lastSyncTime-ot:', e);
@@ -1503,13 +1506,15 @@ export class SyncService {
                 if (isDiff) {
                     const label = keyMap[key].name || keyMap[key].item || keyMap[key].comment || key;
                     const resLabel = timeComparison > 0 ? 'Felhő nyert (frissebb)' : 'Helyi nyert (frissebb)';
-                    const localAfterSync = this.lastSyncTime
-                        ? (this._compareIsoTimestamps(localTimestamp, this.lastSyncTime) ?? (localTime > new Date(this.lastSyncTime))) > 0
+                    const checkpointTimestamp = this.lastSyncTimeIso ||
+                        (this.lastSyncTime instanceof Date ? this.lastSyncTime.toISOString() : this.lastSyncTime);
+                    const localAfterSync = checkpointTimestamp
+                        ? (this._compareIsoTimestamps(localTimestamp, checkpointTimestamp) ?? (localTime > new Date(checkpointTimestamp))) > 0
                         : false;
-                    const cloudAfterSync = this.lastSyncTime
-                        ? (this._compareIsoTimestamps(cloudTimestamp, this.lastSyncTime) ?? (cloudTime > new Date(this.lastSyncTime))) > 0
+                    const cloudAfterSync = checkpointTimestamp
+                        ? (this._compareIsoTimestamps(cloudTimestamp, checkpointTimestamp) ?? (cloudTime > new Date(checkpointTimestamp))) > 0
                         : false;
-                    const isRealConflict = !!this.lastSyncTime && localAfterSync && cloudAfterSync && table !== 'deleted_records';
+                    const isRealConflict = !!checkpointTimestamp && localAfterSync && cloudAfterSync && table !== 'deleted_records';
 
                     if (isRealConflict) {
                         if (!this.unresolvedConflicts) this.unresolvedConflicts = [];
@@ -1754,7 +1759,7 @@ export class SyncService {
             // Populate last sync time
             const timeSpan = document.getElementById('conflictLastSyncTime');
             if (timeSpan) {
-                timeSpan.textContent = this.lastSyncTime ? new Date(this.lastSyncTime).toLocaleString('hu-HU') : 'ismeretlen';
+                timeSpan.textContent = this.lastSyncTime ? this.lastSyncTime.toLocaleString('hu-HU') : 'ismeretlen';
             }
 
             // Render conflicts list
