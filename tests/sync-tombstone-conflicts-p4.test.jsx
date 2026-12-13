@@ -65,10 +65,15 @@ function createHarness(initialCloudData = {}) {
         updated_at: T1
     }];
     const cloudDeletes = [];
+    const cloudLookups = [];
     const cloud = {
         client: {},
         async pull(table) {
             return clone(cloudTables[table] || []);
+        },
+        async pullByKey(table, keyField, keyValue) {
+            cloudLookups.push({ table, keyField, keyValue });
+            return clone((cloudTables[table] || []).filter(row => String(row[keyField]) === String(keyValue)));
         },
         async upsert(table, data) {
             const rows = cloudTables[table] || [];
@@ -129,7 +134,7 @@ function createHarness(initialCloudData = {}) {
     syncService.cloud = cloud;
     syncService.setApp(app);
 
-    return { syncService, db, cloudTables, cloudDeletes };
+    return { syncService, db, cloudTables, cloudDeletes, cloudLookups };
 }
 
 function tombstone(table, recordId, deletedAt, id = `tombstone-${recordId}`) {
@@ -290,12 +295,26 @@ test('offline Database.delete carries its exact tombstone timestamp into the que
     assert.deepEqual(deleted, [{ table: 'items', key: 'offline-delete' }]);
 });
 
+test('Database.delete does not remove a local row when tombstone persistence fails', async () => {
+    let directDeleteCalls = 0;
+    const database = Object.create(Database.prototype);
+    database.syncService = { isMuted: false };
+    database.save = async () => { throw new Error('simulated tombstone write failure'); };
+    database._directDelete = async () => { directDeleteCalls++; };
+    await assert.rejects(database.delete('works', 'work-tombstone-failure'), /simulated tombstone write failure/);
+    assert.equal(directDeleteCalls, 0);
+});
+
 test('queue coalescing preserves a known tombstone timestamp when a later delete omits it', () => {
     const { syncService } = createHarness();
     syncService.addToQueue('delete', { id: 'coalesced-delete' }, 'items', 'high', 'id', T2);
     syncService.addToQueue('delete', { id: 'coalesced-delete' }, 'items', 'high', 'id');
     assert.equal(syncService._syncQueue.length, 1);
     assert.equal(syncService._syncQueue[0].tombstoneDeletedAt, T2);
+    syncService.addToQueue('delete', { id: 'coalesced-delete' }, 'items', 'high', 'id', T1);
+    assert.equal(syncService._syncQueue[0].tombstoneDeletedAt, T2);
+    syncService.addToQueue('delete', { id: 'coalesced-delete' }, 'items', 'high', 'id', T3);
+    assert.equal(syncService._syncQueue[0].tombstoneDeletedAt, T3);
 });
 
 test('timestamp comparison preserves sub-millisecond precision and keeps equal timestamps deletion-winning', () => {
@@ -402,6 +421,15 @@ test('legacy delete queue hydrates its timestamp and preserves a newer cloud rec
     assert.deepEqual(cloudDeletes, []);
 });
 
+test('_mergeTable uses the full-precision ISO checkpoint to detect sub-millisecond conflicts', () => {
+    const { syncService } = createHarness();
+    syncService.lastSyncTime = '2026-11-22T10:00:00.000000Z';
+    const local = { id: 'checkpoint-precision', value: 'local', updated_at: '2026-11-22T10:00:00.000100Z' };
+    const cloud = { id: 'checkpoint-precision', value: 'cloud', updated_at: '2026-11-22T10:00:00.000500Z' };
+    syncService._mergeTable([local], [cloud], 'items');
+    assert.equal(syncService.unresolvedConflicts.length, 1);
+});
+
 test('_mergeTable selects records using sub-millisecond timestamp precision', () => {
     const { syncService } = createHarness();
     const local = { id: 'precision', value: 'local', updated_at: '2026-11-22T10:00:00.000100Z' };
@@ -416,6 +444,21 @@ test('_mergeTable selects records using sub-millisecond timestamp precision', ()
     assert.equal(syncService._compareIsoTimestamps('2026-11-22T10:00:00.000500Z', '2026-11-22T10:00:00.000500Z'), 0);
 });
 
+
+test('delete verification performs a keyed cloud lookup and acknowledges stale plugin outbox operations', async () => {
+    const newerPluginRecord = { id: 'plugin-row', op_id: 'outbox-op-1', updated_at: T3 };
+    const { syncService, cloudLookups } = createHarness({ plugin_records: [newerPluginRecord] });
+    const acknowledged = [];
+    syncService._getApp().pluginStorageService.removeHostOutboxRecord = async opId => {
+        acknowledged.push(opId);
+        return true;
+    };
+    syncService.addToQueue('delete', newerPluginRecord, 'plugin_records', 'high', 'id', T2);
+    const result = await syncService.processQueue();
+    assert.equal(result.succeeded, 1);
+    assert.deepEqual(cloudLookups, [{ table: 'plugin_records', keyField: 'id', keyValue: 'plugin-row' }]);
+    assert.deepEqual(acknowledged, ['outbox-op-1']);
+});
 
 test('delete queue without a recoverable tombstone is retained and never deletes cloud data', async () => {
     const cloudRecord = { id: 'unsafe-delete', name: 'Must survive', updated_at: T3 };
