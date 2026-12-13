@@ -1358,6 +1358,7 @@ async reload() {
 
         this.items.items = [];
         this.months.months = [];
+        this.months.monthRecords = [];
         this.entries.entries = [];
         this.templates.templates = [];
         this.reminderManager.reminders = [];
