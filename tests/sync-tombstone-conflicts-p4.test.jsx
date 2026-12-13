@@ -333,3 +333,20 @@ test('MonthManager and SyncService preserve month updated_at across repeated loc
     await manager.load();
     assert.deepEqual(syncService._getLocalData('months'), [storedMonth]);
 });
+
+
+test('a month preserved by an older tombstone survives the second full sync', async () => {
+    const { syncService, db, cloudDeletes } = createHarness({
+        months: [{ month: '2026-11', updated_at: T3 }],
+        deleted_records: [tombstone('months', '2026-11', T2)]
+    });
+
+    const firstSync = await syncService.sync();
+    assert.equal(firstSync.status, 'success');
+    assert.deepEqual(await db.getAll('months'), [{ month: '2026-11', updated_at: T3 }]);
+
+    const secondSync = await syncService.sync();
+    assert.equal(secondSync.status, 'success');
+    assert.deepEqual(await db.getAll('months'), [{ month: '2026-11', updated_at: T3 }]);
+    assert.equal(cloudDeletes.some(item => item.table === 'months' && item.key === '2026-11'), false);
+});
