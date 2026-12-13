@@ -69,15 +69,15 @@ jobs:
           echo "::add-mask::$DB_URL"
 
           if ! OUTPUT="$(supabase db push --dry-run --remote="$DB_URL" 2>&1)"; then
-            printf '%s\\n' "$OUTPUT"
+            printf '%s\n' "$OUTPUT"
             echo "STOP: production migration dry-run failed."
             exit 1
           fi
 
-          printf '%s\\n' "$OUTPUT"
+          printf '%s\n' "$OUTPUT"
 
           mapfile -t ACTUAL_VERSIONS < <(
-            printf '%s\\n' "$OUTPUT" | grep -oE '[0-9]{14}' | sort -u
+            printf '%s\n' "$OUTPUT" | grep -oE '[0-9]{14}' | sort -u
           )
 
           EXPECTED_VERSIONS=(
@@ -87,12 +87,12 @@ jobs:
 
           if [[ "${#ACTUAL_VERSIONS[@]}" -ne "${#EXPECTED_VERSIONS[@]}" ]]; then
             echo "STOP: unexpected number of pending production migrations."
-            printf 'Detected versions: %s\\n' "${ACTUAL_VERSIONS[*]:-<none>}"
+            printf 'Detected versions: %s\n' "${ACTUAL_VERSIONS[*]:-<none>}"
             exit 1
           fi
 
           for expected in "${EXPECTED_VERSIONS[@]}"; do
-            if ! printf '%s\\n' "${ACTUAL_VERSIONS[@]}" | grep -Fxq "$expected"; then
+            if ! printf '%s\n' "${ACTUAL_VERSIONS[@]}" | grep -Fxq "$expected"; then
               echo "STOP: expected migration $expected is missing from the dry-run."
               exit 1
             fi
