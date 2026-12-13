@@ -1,3 +1,4 @@
+import { isValidStrictIso8601 } from './utils/work-validation.js';
 import { OWNER_USER_ID } from './supabase-owner.js';
 // js/oop-core.js - OOP HMI Core Infrastruktúra v5.0 (UUID-alapú IndexedDB)
 import { generateUUID } from './uuid-utils.js';
