@@ -125,7 +125,7 @@ BEGIN
             ON DELETE RESTRICT;
     END IF;
 END
-$;
+$$;
 
 -- Remove any legacy AI credential from cloud settings during the same
 -- transaction that installs owner-only access. Advance updated_at beyond both
