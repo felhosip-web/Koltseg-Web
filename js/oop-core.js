@@ -631,12 +631,13 @@ export class Database {
         // Track deletion in tombstone table
         if (storeName !== 'deleted_records' && !isMuted) {
             try {
+                const deletedAt = new Date().toISOString();
                 const deletedRecord = {
                     id: generateUUID(),
                     record_id: String(key),
                     table_name: storeName,
-                    deleted_at: new Date().toISOString(),
-                    updated_at: new Date().toISOString()
+                    deleted_at: deletedAt,
+                    updated_at: deletedAt
                 };
                 await this.save('deleted_records', deletedRecord);
                 
@@ -644,7 +645,7 @@ export class Database {
                 if (syncService) {
                     const customKey = storeName === 'months' ? 'month' : 'id';
                     const payload = storeName === 'months' ? { month: key } : { id: key };
-                    syncService.addToQueue('delete', payload, storeName, 'high', customKey);
+                    syncService.addToQueue('delete', payload, storeName, 'high', customKey, deletedAt);
                 }
             } catch (err) {
                 console.warn('[DB] Hiba a törlés naplózásakor:', err);
@@ -1036,11 +1037,13 @@ export class MonthManager {
         this.db = db; 
         this.syncService = syncService;
         this.months = [];
+        this.monthRecords = [];
     }
     
     async load() { 
         try {
             const data = await this.db.getAll('months');
+            this.monthRecords = data.map(record => ({ ...record }));
             this.months = data.map(m => m.month).sort();
         } catch (e) {
             console.error('[MonthManager] Betöltési hiba:', e);
@@ -1056,6 +1059,7 @@ export class MonthManager {
             const newMonths = [...this.months, month];
             newMonths.sort();
             this.months = newMonths;
+            this.monthRecords = [...this.monthRecords.filter(record => record.month !== month), data];
             await this.syncService.push('months', data, false, 'month');
         } catch (e) {
             console.error('[MonthManager] Mentési hiba:', e);
@@ -1068,6 +1072,7 @@ export class MonthManager {
         try {
             await this.db.delete('months', month);
             this.months = this.months.filter(m => m !== month);
+            this.monthRecords = this.monthRecords.filter(record => record.month !== month);
             await this.syncService.push('months', month, true, 'month');
         } catch (e) {
             console.error('[MonthManager] Törlési hiba:', e);
