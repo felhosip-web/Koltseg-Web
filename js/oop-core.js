@@ -666,12 +666,13 @@ export class Database {
                 const isMuted = syncService?.isMuted || syncService?.service?.isMuted;
                 if (!isMuted && this.mockStore['deleted_records']) {
                     const recId = generateUUID();
+                    const deletedAt = new Date().toISOString();
                     this.mockStore['deleted_records'][recId] = {
                         id: recId,
                         record_id: String(itemId),
                         table_name: 'items',
-                        deleted_at: new Date().toISOString(),
-                        updated_at: new Date().toISOString()
+                        deleted_at: deletedAt,
+                        updated_at: deletedAt
                     };
                 }
                 if (this.mockStore['entries']) {
@@ -683,12 +684,13 @@ export class Database {
                         delete this.mockStore['entries'][e.id];
                         if (!isMuted && this.mockStore['deleted_records']) {
                             const recId = generateUUID();
+                            const deletedAt = new Date().toISOString();
                             this.mockStore['deleted_records'][recId] = {
                                 id: recId,
                                 record_id: String(e.id),
                                 table_name: 'entries',
-                                deleted_at: new Date().toISOString(),
-                                updated_at: new Date().toISOString()
+                                deleted_at: deletedAt,
+                                updated_at: deletedAt
                             };
                         }
                     });
@@ -708,12 +710,13 @@ export class Database {
                 const syncService = this.syncService;
                 const isMuted = syncService?.isMuted || syncService?.service?.isMuted;
                 if (!isMuted) {
+                    const deletedAt = new Date().toISOString();
                     deletedStore.put({
                         id: generateUUID(),
                         record_id: String(itemId),
                         table_name: 'items',
-                        deleted_at: new Date().toISOString(),
-                        updated_at: new Date().toISOString()
+                        deleted_at: deletedAt,
+                        updated_at: deletedAt
                     });
                 }
 
@@ -730,12 +733,13 @@ export class Database {
 
                             // Tombstone rögzítése
                             if (!isMuted) {
+                                const deletedAt = new Date().toISOString();
                                 const deletedRecord = {
                                     id: generateUUID(),
                                     record_id: String(entry.id),
                                     table_name: 'entries',
-                                    deleted_at: new Date().toISOString(),
-                                    updated_at: new Date().toISOString()
+                                    deleted_at: deletedAt,
+                                    updated_at: deletedAt
                                 };
                                 deletedStore.put(deletedRecord);
                             }
@@ -1976,7 +1980,7 @@ export class IncomingManager {
             await this.db.delete('incomings', entry.id);
         }
         this.incomings = [];
-        await this.syncService.push('incomings', 'all', true, 'bulk');
+        // Each Database.delete() above already created its own timestamped tombstone and queue item.
     }
 
     /**
