@@ -555,6 +555,12 @@ export class SyncService {
 
         let changed = false;
         for (const item of missing) {
+            // The plugin outbox stores the original operation timestamp in its queue entry.
+            if (item.table === 'plugin_records' && isValidStrictIso8601(item.timestamp)) {
+                item.tombstoneDeletedAt = item.timestamp;
+                changed = true;
+                continue;
+            }
             const keyField = item.customKey || (item.table === 'months' ? 'month' : 'id');
             const keyValue = typeof item.data === 'object' && item.data !== null
                 ? (item.data[keyField] ?? item.data.month ?? item.data.id)
@@ -607,7 +613,7 @@ export class SyncService {
         try {
             if (operation === 'delete') {
                 if (!isValidStrictIso8601(item.tombstoneDeletedAt)) {
-                    return { success: false, error: 'Delete queue item has no valid tombstone timestamp', unrecoverable: true };
+                    return { success: false, error: 'Delete queue item has no valid tombstone timestamp; retained until its tombstone can be recovered' };
                 }
                 const cloudRows = await this.cloud.pull(table);
                 if (!Array.isArray(cloudRows)) {
