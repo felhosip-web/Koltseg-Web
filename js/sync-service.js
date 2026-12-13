@@ -641,13 +641,13 @@ export class SyncService {
                     ? await this.cloud.pullByKey(table, customKey, keyValue)
                     : await this.cloud.pull(table); // compatibility for isolated test doubles
                 if (!Array.isArray(cloudRows)) {
-                    return { success: false, error: \`Unable to verify cloud row before deleting \${table}\` };
+                    return { success: false, error: `Unable to verify cloud row before deleting ${table}` };
                 }
                 const cloudRecord = cloudRows.find(record =>
                     String(record[customKey] ?? record.month ?? record.id) === String(keyValue)
                 );
                 if (cloudRecord && this._isRecordNewerThanTombstone(cloudRecord, item.tombstoneDeletedAt)) {
-                    console.log(\`[SYNC] 🛡️ Delete queue skipped; newer cloud row preserved: \${table} / \${keyValue}\`);
+                    console.log(`[SYNC] 🛡️ Delete queue skipped; newer cloud row preserved: ${table} / ${keyValue}`);
                     if (targetOpId) await this._ackOutboxOperation(targetOpId);
                     return { success: true, staleDelete: true };
                 }
@@ -776,12 +776,12 @@ export class SyncService {
                 const cloudRows = typeof this.cloud.pullByKey === 'function'
                     ? await this.cloud.pullByKey(storeName, customKey, keyValue)
                     : await this.cloud.pull(storeName); // compatibility for isolated test doubles
-                if (!Array.isArray(cloudRows)) throw new Error(\`Unable to verify cloud row before deleting \${storeName}\`);
+                if (!Array.isArray(cloudRows)) throw new Error(`Unable to verify cloud row before deleting ${storeName}`);
                 const cloudRecord = cloudRows.find(record =>
                     String(record[customKey] ?? record.month ?? record.id) === String(keyValue)
                 );
                 if (cloudRecord && this._isRecordNewerThanTombstone(cloudRecord, tombstoneDeletedAt)) {
-                    console.log(\`[SYNC] 🛡️ Direct delete skipped; newer cloud row preserved: \${storeName} / \${keyValue}\`);
+                    console.log(`[SYNC] 🛡️ Direct delete skipped; newer cloud row preserved: ${storeName} / ${keyValue}`);
                     if (targetOpId) await this._ackOutboxOperation(targetOpId);
                     return;
                 }
