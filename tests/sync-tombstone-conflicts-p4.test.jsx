@@ -392,6 +392,7 @@ test('legacy delete queue hydrates its timestamp and preserves a newer cloud rec
         items: [newerRecord],
         deleted_records: [tombstone('items', 'legacy-recreated', T2)]
     });
+    await db.save('deleted_records', tombstone('items', 'legacy-recreated', T2));
     syncService.addToQueue('delete', { id: 'legacy-recreated' }, 'items', 'high', 'id');
     assert.equal(syncService._syncQueue[0].tombstoneDeletedAt, null);
     const result = await syncService.processQueue();
