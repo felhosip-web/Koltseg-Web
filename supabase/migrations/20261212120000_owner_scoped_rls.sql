@@ -1,4 +1,7 @@
 -- Single-owner data isolation for Koltseg-Web.
+-- Explicit transaction is required: Supabase CLI does not wrap migration files.
+BEGIN;
+
 -- Owner: felhosip@gmail.com (10a6f030-ed87-4e7a-971c-53785e0be9aa)
 --
 -- Existing application rows are preserved and assigned to the sole
@@ -235,3 +238,5 @@ ALTER DEFAULT PRIVILEGES FOR ROLE postgres
 
 ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public
     REVOKE ALL ON SEQUENCES FROM PUBLIC, anon, authenticated;
+
+COMMIT;
