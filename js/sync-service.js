@@ -700,6 +700,24 @@ export class SyncService {
             }
         }
 
+        if (isDelete && !isValidStrictIso8601(tombstoneDeletedAt)) {
+            const app = this._getApp();
+            const keyValue = typeof data === 'object' && data !== null
+                ? (data[customKey] ?? data.month ?? data.id)
+                : data;
+            try {
+                const tombstones = await app?.db?.getAll?.('deleted_records');
+                const matching = (Array.isArray(tombstones) ? tombstones : [])
+                    .filter(record => record.table_name === storeName && String(record.record_id) === String(keyValue))
+                    .map(record => record.deleted_at)
+                    .filter(timestamp => isValidStrictIso8601(timestamp))
+                    .sort((a, b) => this._compareIsoTimestamps(b, a) ?? (Date.parse(b) - Date.parse(a)));
+                tombstoneDeletedAt = matching[0] || null;
+            } catch (error) {
+                console.warn('[SYNC] Delete tombstone timestamp lookup failed:', error);
+            }
+        }
+
         // Offline ellenőrzés
         if (!navigator.onLine) {
             console.log(`[SYNC] Offline, változtatás queue-ba: ${storeName}`);
@@ -720,7 +738,23 @@ export class SyncService {
 
         try {
             if (isDelete) {
-                await this.cloud?.delete(storeName, data, customKey);
+                if (!isValidStrictIso8601(tombstoneDeletedAt)) {
+                    this.addToQueue('delete', data, storeName, 'high', customKey, tombstoneDeletedAt);
+                    return;
+                }
+                const cloudRows = await this.cloud.pull(storeName);
+                if (!Array.isArray(cloudRows)) throw new Error(`Unable to verify cloud row before deleting ${storeName}`);
+                const keyValue = typeof data === 'object' && data !== null
+                    ? (data[customKey] ?? data.month ?? data.id)
+                    : data;
+                const cloudRecord = cloudRows.find(record =>
+                    String(record[customKey] ?? record.month ?? record.id) === String(keyValue)
+                );
+                if (cloudRecord && this._isRecordNewerThanTombstone(cloudRecord, tombstoneDeletedAt)) {
+                    console.log(`[SYNC] 🛡️ Direct delete skipped; newer cloud row preserved: ${storeName} / ${keyValue}`);
+                    return;
+                }
+                await this.cloud.delete(storeName, data, customKey);
             } else {
                 await this.cloud?.upsert(storeName, data, customKey);
             }
@@ -874,7 +908,7 @@ export class SyncService {
                     .filter(record => record.table_name === table && String(record.record_id) === String(keyValue))
                     .map(record => record.deleted_at)
                     .filter(timestamp => isValidStrictIso8601(timestamp))
-                    .sort((a, b) => Date.parse(b) - Date.parse(a))[0];
+                    .sort((a, b) => this._compareIsoTimestamps(b, a) ?? (Date.parse(b) - Date.parse(a)))[0];
                 if (matchingTombstone) queueItem.tombstoneDeletedAt = matchingTombstone;
             }
 
