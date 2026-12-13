@@ -48,6 +48,7 @@ import { parseCellKey } from './utils/cell-key-utils.js';
 import { SyncManager } from './sync-manager.js';
 import { useAppStore as useReactAppStore } from '../src/store/useAppStore.js';
 import { appService } from '../src/services/appService.js';
+import { SupabaseAuthManager } from './supabase-auth-manager.js';
 
 // ================================================================
 // === APP OSZTÁLY ===
@@ -91,6 +92,8 @@ export class App {
 
         // === 5. CLOUD ===
         this.cloud = this.syncService.cloud;
+        this.config.requireSupabaseAuth = true;
+        this.authManager = new SupabaseAuthManager(this);
 
         // === 6. DOMAIN MANAGEREK ===
         this.entries = new EntryManager(this.db, this.syncService);
@@ -281,6 +284,17 @@ export class App {
             // === REMOTE CONFIG BETÖLTÉSE ===
             await this.remoteConfig.load();
             this.remoteConfig.applyToApp();
+
+            // Online cloud access is gated by a verified Supabase Auth session.
+            // Offline mode remains available without an account or network.
+            if (this.isOfflineMode) {
+                this.config.useSupabase = false;
+            }
+            const authState = await this.authManager.requireSession();
+            if (authState.mode === 'offline') {
+                this.isOfflineMode = true;
+                this.config.useSupabase = false;
+            }
 
             const configStatus = this.remoteConfig.getStatus();
             console.log('[APP] Konfigurációs állapot:', configStatus);

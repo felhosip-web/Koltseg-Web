@@ -1,3 +1,4 @@
+import { OWNER_USER_ID } from './supabase-owner.js';
 // js/oop-core.js - OOP HMI Core Infrastruktúra v5.0 (UUID-alapú IndexedDB)
 import { generateUUID } from './uuid-utils.js';
 import { parseCellKey, buildCellKey } from './utils/cell-key-utils.js';
@@ -1305,26 +1306,70 @@ export class CloudSync {
     constructor(configManager) {
         this.config = configManager;
         this.client = null;
+        this.clientConfigUrl = null;
+        this.clientConfigKey = null;
         this.tablesMissing = false;
         this.init();
     }
 
+    async assertAuthenticated() {
+        if (!this.config.requireSupabaseAuth) return null;
+        if (!this.client?.auth?.getSession) {
+            const error = new Error('Supabase Auth kliens nem érhető el.');
+            error.code = 'AUTH_REQUIRED';
+            throw error;
+        }
+        const { data, error } = await this.client.auth.getSession();
+        if (error) throw error;
+        const user = data?.session?.user;
+        if (!user?.id || user.id !== OWNER_USER_ID) {
+            const authError = new Error('A tulajdonosi Supabase-fiók hitelesítése szükséges a felhő eléréséhez.');
+            authError.code = 'AUTH_REQUIRED';
+            throw authError;
+        }
+        return user;
+    }
+
     init() {
-        if (this.config.useSupabase && this.config.supabaseConfig.url && this.config.supabaseConfig.key) {
-            try {
-                if (window.supabase) {
-                    this.client = window.supabase.createClient(
-                        this.config.supabaseConfig.url, 
-                        this.config.supabaseConfig.key,
-                        { auth: { persistSession: true } }
-                    );
-                    console.log('[CLOUD] Supabase client initialized successfully');
-                } else {
-                    console.warn('[CLOUD] Supabase library not loaded');
-                }
-            } catch (e) {
-                console.error('[CLOUD] Supabase initialization failed', e);
+        const url = this.config.supabaseConfig?.url;
+        const key = this.config.supabaseConfig?.key;
+
+        if (!this.config.useSupabase || !url || !key) {
+            this.client = null;
+            this.clientConfigUrl = null;
+            this.clientConfigKey = null;
+            return;
+        }
+
+        // RemoteConfigManager and BootManager both call init(). Reuse the same
+        // client for an unchanged project so the Auth listener/session lifecycle
+        // is not split across multiple Supabase client instances.
+        if (this.client && this.clientConfigUrl === url && this.clientConfigKey === key) {
+            return;
+        }
+
+        try {
+            if (!window.supabase) {
+                console.warn('[CLOUD] Supabase library not loaded');
+                this.client = null;
+                return;
             }
+
+            this.client = window.supabase.createClient(url, key, {
+                auth: {
+                    persistSession: true,
+                    autoRefreshToken: true,
+                    detectSessionInUrl: true
+                }
+            });
+            this.clientConfigUrl = url;
+            this.clientConfigKey = key;
+            console.log('[CLOUD] Supabase client initialized successfully');
+        } catch (e) {
+            this.client = null;
+            this.clientConfigUrl = null;
+            this.clientConfigKey = null;
+            console.error('[CLOUD] Supabase initialization failed', e);
         }
     }
 
@@ -1335,6 +1380,7 @@ export class CloudSync {
         if (!this.client || !this.config.useSupabase) {
             throw new Error('Supabase kliens nincs inicializálva vagy ki van kapcsolva');
         }
+        await this.assertAuthenticated();
         
         if (!data || typeof data !== 'object') {
             console.error('[CLOUD] Érvénytelen adat:', data, 'storeName:', storeName); throw new Error('Érvénytelen adat az upsert művelethez');
@@ -1402,6 +1448,7 @@ export class CloudSync {
         if (!this.client || !this.config.useSupabase) {
             throw new Error('Supabase kliens nincs inicializálva vagy ki van kapcsolva');
         }
+        await this.assertAuthenticated();
 
         let keyValue = typeof data === 'object' && data !== null ? data[customKey] : data;
         if (keyValue === undefined && typeof data === 'object' && data !== null) {
@@ -1446,6 +1493,7 @@ export class CloudSync {
             console.log(`[CLOUD] Push skipped: ${!this.client ? 'no client' : 'supabase disabled'}`);
             return;
         }
+        await this.assertAuthenticated();
 
         try {
             if (isDelete) {
@@ -1507,6 +1555,7 @@ export class CloudSync {
             console.log(`[CLOUD] Bulk push skipped: no client or supabase disabled`);
             return { success: 0, failed: dataArray?.length || 0, errors: [] };
         }
+        await this.assertAuthenticated();
 
         if (!dataArray || dataArray.length === 0) {
             return { success: 0, failed: 0, errors: [] };
@@ -1580,6 +1629,7 @@ export class CloudSync {
             console.log(`[CLOUD] Pull skipped: ${!this.client ? 'no client' : 'supabase disabled'}`);
             return [];
         }
+        await this.assertAuthenticated();
 
         try {
             const { data, error } = await this.client
