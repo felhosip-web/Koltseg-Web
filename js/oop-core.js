@@ -1325,6 +1325,7 @@ export class CloudSync {
         this.clientConfigUrl = null;
         this.clientConfigKey = null;
         this.tablesMissing = false;
+        this.upsertTimeoutMs = 15000; // Explicit per-attempt deadline for cloud writes
         this.init();
     }
 
@@ -1397,56 +1398,85 @@ export class CloudSync {
             throw new Error('Supabase kliens nincs inicializálva vagy ki van kapcsolva');
         }
         await this.assertAuthenticated();
-        
+
         if (!data || typeof data !== 'object') {
-            console.error('[CLOUD] Érvénytelen adat:', data, 'storeName:', storeName); throw new Error('Érvénytelen adat az upsert művelethez');
+            console.error('[CLOUD] Érvénytelen adat:', data, 'storeName:', storeName);
+            throw new Error('Érvénytelen adat az upsert művelethez');
         }
 
         let currentData = { ...data };
         let attempts = 0;
         const maxAttempts = 3;
-        
+        const timeoutMs = Number.isFinite(this.upsertTimeoutMs) && this.upsertTimeoutMs > 0
+            ? this.upsertTimeoutMs
+            : 15000;
+
         while (attempts < maxAttempts) {
             try {
-                const { error } = await this.client
+                const controller = new AbortController();
+                let timeoutId;
+                let query = this.client
                     .from(storeName)
                     .upsert(currentData, { onConflict: customKey });
 
-                if (error) {
-                    throw error;
+                if (typeof query?.abortSignal !== 'function') {
+                    throw new Error('A Supabase kliens nem támogatja az upsert megszakítását; a mentést biztonsági okból leállítottuk.');
                 }
+                query = query.abortSignal(controller.signal);
+
+                const timeoutPromise = new Promise((_, reject) => {
+                    timeoutId = setTimeout(() => {
+                        const timeoutError = new Error(`Supabase upsert időtúllépés (${timeoutMs} ms): ${storeName}`);
+                        timeoutError.code = 'CELL_SYNC_TIMEOUT';
+                        controller.abort(timeoutError);
+                        reject(timeoutError);
+                    }, timeoutMs);
+                });
+
+                let result;
+                try {
+                    result = await Promise.race([query, timeoutPromise]);
+                } finally {
+                    clearTimeout(timeoutId);
+                }
+
+                const { error } = result || {};
+                if (error) throw error;
+
                 console.log(`[CLOUD] ${storeName} egyedi upsert sikeres`);
                 return;
             } catch (err) {
+                if (err?.code === 'CELL_SYNC_TIMEOUT' || err?.name === 'AbortError') {
+                    throw err;
+                }
+
                 // 42703 is undefined_column in Postgres, PGRST204 is PostgREST column not found
                 const isColumnError = err.code === '42703' || err.code === 'PGRST204' ||
-                                      (err.message && (err.message.toLowerCase().includes('column') && 
-                                      (err.message.toLowerCase().includes('does not exist') || 
-                                       err.message.toLowerCase().includes('not found') || 
+                                      (err.message && (err.message.toLowerCase().includes('column') &&
+                                      (err.message.toLowerCase().includes('does not exist') ||
+                                       err.message.toLowerCase().includes('not found') ||
                                        err.message.toLowerCase().includes('could not find'))));
-                
+
                 if (isColumnError && attempts < maxAttempts - 1) {
                     let columnName = null;
-                    const match = err.message.match(/column "([^"]+)"/i) || 
-                                  err.message.match(/the '([^']+)' column/i) || 
-                                  err.message.match(/column '([^']+)'/i) || 
+                    const match = err.message.match(/column "([^"]+)"/i) ||
+                                  err.message.match(/the '([^']+)' column/i) ||
+                                  err.message.match(/column '([^']+)'/i) ||
                                   err.message.match(/column ([a-zA-Z0-9_]+)/i);
                     if (match) {
                         columnName = match[1];
-                    } else {
-                        if (err.message.includes('isStorno')) {
-                            columnName = 'isStorno';
-                        }
+                    } else if (err.message.includes('isStorno')) {
+                        columnName = 'isStorno';
                     }
-                    
-                    if (columnName && currentData.hasOwnProperty(columnName)) {
+
+                    if (columnName && Object.prototype.hasOwnProperty.call(currentData, columnName)) {
                         console.warn(`[CLOUD] ${storeName} táblában nem létezik a(z) "${columnName}" oszlop. Eltávolítjuk a felhőbe küldés előtt és újrapróbáljuk.`);
                         delete currentData[columnName];
                         attempts++;
                         continue;
                     }
                 }
-                
+
                 if (err.code === '42P01' || (err.message && (err.message.includes('relation') || err.message.includes('does not exist')))) {
                     if (['items', 'months', 'entries', 'templates', 'reminders', 'incomings', 'incoming_senders', 'works', 'deleted_records', 'app_settings'].includes(storeName)) {
                         this.tablesMissing = true;
