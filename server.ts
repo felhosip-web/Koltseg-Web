@@ -15,7 +15,7 @@ try {
 }
 
 const app = express();
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
 
 // Enable JSON body parsing for API requests
 app.use(express.json());
@@ -313,7 +313,7 @@ app.get('/', (req, res) => {
 });
 
 // Fallback for everything else
-app.get('*', (req, res, next) => {
+app.get('/{*splat}', (req, res, next) => {
   if (req.path.startsWith('/css/') || req.path.startsWith('/js/') || req.path.startsWith('/icons/') || req.path.startsWith('/Koltseg-Web/assets/')) {
     return res.status(404).send('Not found');
   }
