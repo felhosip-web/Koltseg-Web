@@ -61,10 +61,6 @@ export class CellModalController {
             stornoCheckbox.checked = false;
         }
         
-        // Gomb szöveg visszaállítása
-        const saveBtn = document.getElementById('btnSaveCellModal');
-        if (saveBtn) saveBtn.innerHTML = '<i class="fas fa-plus-circle"></i> Tétel Hozzáadása';
-        
         // Színválasztó alaphelyzet
         document.querySelectorAll('.color-selector-btn').forEach(btn => {
             btn.classList.remove('ring-4', 'ring-black');
@@ -225,8 +221,6 @@ export class CellModalController {
             }
         });
 
-        const saveBtn = document.getElementById('btnSaveCellModal');
-        if (saveBtn) saveBtn.innerHTML = '<i class="fas fa-save"></i> Tétel Módosítása';
     }
 
     /**
