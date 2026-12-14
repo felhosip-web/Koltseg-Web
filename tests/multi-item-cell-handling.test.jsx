@@ -37,6 +37,105 @@ function setupEnvironment() {
     return dom;
 }
 
+
+test('Cell modal React integration — save button persists once, shows pending state, and both close buttons work', async () => {
+    const dom = setupEnvironment();
+    globalThis.CustomEvent = dom.window.CustomEvent;
+    const db = new Database('CellModalUiIntegration_' + Date.now(), 12);
+    await db.connect();
+    assert.equal(db.isMock, undefined, 'Integration test uses real IndexedDB');
+
+    let releaseSync;
+    let syncCalls = 0;
+    const syncGate = new Promise(resolve => { releaseSync = resolve; });
+    const entries = new EntryManager(db, {
+        push: async () => {
+            syncCalls += 1;
+            await syncGate;
+        }
+    });
+    const [{ createRoot }, { default: CellEditorModal }, { useAppStore }, { appService }] = await Promise.all([
+        import('react-dom/client'),
+        import('../src/components/CellEditorModal.jsx'),
+        import('../src/store/useAppStore.js'),
+        import('../src/services/appService.js')
+    ]);
+    const toastEvents = [];
+    const app = {
+        db,
+        entries,
+        config: { primaryCurrency: 'HUF', eurRate: 400 },
+        hmiNotif: { showToast: (message, type) => toastEvents.push({ message, type }) },
+        updateReactStore: () => useAppStore.getState().setSnapshot({
+            items: [{ id: 'ui_category', name: 'UI integrációs kategória' }],
+            months: ['2026-08'],
+            entries: entries.entries.slice(),
+            eurRate: 400
+        }),
+        setSystemStatus: () => {}
+    };
+    const controller = new CellModalController(app);
+    app.cellModal = controller;
+    appService.bind(app);
+    const modalRoot = createRoot(document.getElementById('costAppCellEditorRoot'));
+    const { act } = React;
+
+    try {
+        await act(async () => modalRoot.render(React.createElement(CellEditorModal)));
+        const cell = document.createElement('td');
+        cell.setAttribute('data-cellbasekey', 'ui_category_2026-08');
+        cell.setAttribute('data-itemid', 'ui_category');
+        cell.setAttribute('data-month', '2026-08');
+
+        await act(async () => {
+            controller.open(cell);
+            await new Promise(resolve => setTimeout(resolve, 0));
+        });
+        document.getElementById('cellAmountInput').value = '12345';
+        document.getElementById('cellNoteInput').value = 'React gomb integrációs teszt';
+
+        await act(async () => {
+            document.getElementById('btnSaveCellModal').click();
+            await new Promise(resolve => setTimeout(resolve, 0));
+        });
+        const saveButton = document.getElementById('btnSaveCellModal');
+        assert.equal(saveButton.disabled, true, 'Save button is disabled while persistence/sync is pending');
+        assert.match(saveButton.textContent, /Mentés/);
+        saveButton.click();
+        assert.equal(syncCalls, 1, 'Rapid second click does not start another save');
+
+        releaseSync();
+        await act(async () => {
+            await new Promise(resolve => setTimeout(resolve, 0));
+            await new Promise(resolve => setTimeout(resolve, 0));
+        });
+
+        const persisted = await db.getByCellKey('ui_category_2026-08');
+        assert.equal(persisted.length, 1);
+        assert.equal(persisted[0].amount, 12345);
+        assert.equal(persisted[0].note, 'React gomb integrációs teszt');
+        assert.equal(entries.entries.length, 1);
+        assert.equal(useAppStore.getState().entries.length, 1);
+        assert.ok(toastEvents.some(event => event.type === 'success'));
+
+        await act(async () => document.getElementById('btnCloseCellModalX').click());
+        assert.ok(document.getElementById('cellEditorModal').classList.contains('hidden'));
+
+        await act(async () => {
+            controller.open(cell);
+            await new Promise(resolve => setTimeout(resolve, 0));
+        });
+        await act(async () => document.getElementById('btnCancelCellModal').click());
+        assert.ok(document.getElementById('cellEditorModal').classList.contains('hidden'));
+    } finally {
+        releaseSync?.();
+        await act(async () => modalRoot.unmount());
+        appService.unbind();
+        db.db?.close();
+        dom.window.close();
+    }
+});
+
 test('Cell modal save — retry after sync failure reuses the already persisted entry ID', async () => {
     const dom = setupEnvironment();
     const db = new Database();
