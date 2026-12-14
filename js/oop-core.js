@@ -1446,7 +1446,10 @@ export class CloudSync {
                 console.log(`[CLOUD] ${storeName} egyedi upsert sikeres`);
                 return;
             } catch (err) {
-                if (err?.code === 'CELL_SYNC_TIMEOUT' || err?.name === 'AbortError') {
+                if (err?.code === 'CELL_SYNC_TIMEOUT') throw err;
+                if (err?.name === 'AbortError') {
+                    err.code = 'CELL_SYNC_TIMEOUT';
+                    err.message = `Supabase upsert megszakadt az időkorlát miatt: ${storeName}`;
                     throw err;
                 }
 
