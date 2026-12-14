@@ -16,6 +16,8 @@ export class CellModalController {
         this.currentCellBaseKey = null;   // Pl.: "5_2026-07"
         this.selectedColor = 'transparent';
         this.editingEntryId = null;       // Szerkesztés esetén az aktuális entry ID
+        this.modalSessionId = 0;
+        this.saveInFlight = false;
 
         // Event listener-ek tisztításához (memory leak megelőzés)
         this.boundEvents = new Set();
@@ -25,6 +27,7 @@ export class CellModalController {
      * Modal megnyitása egy cellára kattintva
      */
     open(cellElement) {
+        this.modalSessionId += 1;
         this.currentCellBaseKey = cellElement.getAttribute('data-cellbasekey');
         this.currentExplicitItemId = cellElement.getAttribute('data-itemid') || null;
         this.currentExplicitMonth = cellElement.getAttribute('data-month') || null;
@@ -75,12 +78,13 @@ export class CellModalController {
      * Rész-tételek lista frissítése a jelenlegi cellához
      * Fontos: IndexedDB-ből gyors lekérdezés
      */
-    async refreshList() {
+    async refreshList(cellBaseKey = this.currentCellBaseKey, sessionId = this.modalSessionId) {
         const container = document.getElementById('subEntriesContainer');
         if (!container) return;
 
         // Gyors és indexelt lekérdezés
-        const cellEntries = await this.app.entries.getByCellKey(this.currentCellBaseKey);
+        const cellEntries = await this.app.entries.getByCellKey(cellBaseKey);
+        if (sessionId !== this.modalSessionId || cellBaseKey !== this.currentCellBaseKey) return;
 
         if (cellEntries.length === 0) {
             container.innerHTML = `
@@ -260,43 +264,48 @@ export class CellModalController {
      * Új tétel mentése vagy meglévő módosítása
      */
     async save() {
-        const amountStr = document.getElementById('cellAmountInput').value.trim();
-        const amount = parseFloat(amountStr);
+        if (this.saveInFlight) return false;
+        this.saveInFlight = true;
 
-        if (isNaN(amount) || amount <= 0) {
-            this.app.hmiNotif.showToast('Érvénytelen összeg!', 'error');
-            return;
-        }
+        const sessionId = this.modalSessionId;
+        const cellBaseKey = this.currentCellBaseKey;
+        let entryData = null;
 
-        const currency = resolveDefaultCurrency(document.getElementById('cellCurrencyInput')?.value, this.app.config?.primaryCurrency);
-        const paymentMethod = document.getElementById('cellMethodInput').value;
-        const note = document.getElementById('cellNoteInput').value.trim();
-        
-        const stornoCheckbox = document.getElementById('cellIsStorno');
-        const isStorno = stornoCheckbox ? stornoCheckbox.checked : false;
-
-        // Prefer explicit coordinates from DOM element if valid, otherwise parse cell base key
-        let itemId = this.currentExplicitItemId;
-        let month = this.currentExplicitMonth;
-
-        if (!isValidItemId(itemId) || !isValidMonth(month)) {
-            const parsedCell = parseCellKey(this.currentCellBaseKey);
-            if (!isValidItemId(parsedCell.itemId) || !isValidMonth(parsedCell.month)) {
-                this.app.hmiNotif?.showToast('Érvénytelen cella azonosító!', 'error');
-                return;
+        try {
+            const amountStr = document.getElementById('cellAmountInput')?.value?.trim() ?? '';
+            const amount = Number.parseFloat(amountStr);
+            if (!Number.isFinite(amount) || amount <= 0) {
+                this.app.hmiNotif?.showToast?.('Érvénytelen összeg!', 'error');
+                return false;
             }
-            itemId = parsedCell.itemId;
-            month = parsedCell.month;
-        }
 
-        let entryData;
+            const currency = resolveDefaultCurrency(
+                document.getElementById('cellCurrencyInput')?.value,
+                this.app.config?.primaryCurrency
+            );
+            const paymentMethod = document.getElementById('cellMethodInput')?.value || 'Kártya';
+            const note = document.getElementById('cellNoteInput')?.value?.trim() || '';
+            const isStorno = Boolean(document.getElementById('cellIsStorno')?.checked);
 
-        if (this.editingEntryId !== null) {
-            // Módosítás
-            const oldEntry = this.app.entries.entries.find(e => String(e.id) === String(this.editingEntryId));
+            let itemId = this.currentExplicitItemId;
+            let month = this.currentExplicitMonth;
+            if (!isValidItemId(itemId) || !isValidMonth(month)) {
+                const parsedCell = parseCellKey(cellBaseKey);
+                if (!isValidItemId(parsedCell.itemId) || !isValidMonth(parsedCell.month)) {
+                    this.app.hmiNotif?.showToast?.('Érvénytelen cella azonosító!', 'error');
+                    return false;
+                }
+                itemId = parsedCell.itemId;
+                month = parsedCell.month;
+            }
+
+            const isEditing = this.editingEntryId !== null;
+            const oldEntry = isEditing
+                ? this.app.entries.entries.find(e => String(e.id) === String(this.editingEntryId))
+                : null;
             entryData = {
-                id: this.editingEntryId,
-                cellKey: oldEntry ? oldEntry.cellKey : `${this.currentCellBaseKey}_${Date.now()}`,
+                ...(isEditing ? { id: this.editingEntryId } : {}),
+                cellKey: oldEntry?.cellKey || `${cellBaseKey}_${Date.now()}`,
                 itemId,
                 month,
                 amount,
@@ -309,37 +318,40 @@ export class CellModalController {
                 updated_at: new Date().toISOString()
             };
 
-            this.app.hmiNotif.showToast('Rész-tétel frissítve!', 'success');
-        } else {
-            // Új tétel
-            entryData = {
-                cellKey: `${this.currentCellBaseKey}_${Date.now()}`,
-                itemId,
-                month,
-                amount,
-                currency,
-                paymentMethod,
-                note,
-                color: this._normalizeColor(this.selectedColor),
-                isStorno,
-                timestamp: new Date().toISOString(),
-                updated_at: new Date().toISOString()
-            };
+            await this.app.entries.saveEntry(entryData);
+            await this.app.entries.load();
+            this.app.updateReactStore?.();
 
-            this.app.hmiNotif.showToast('Új rész-tétel rögzítve!', 'success');
+            if (sessionId === this.modalSessionId) {
+                await this.refreshList(cellBaseKey, sessionId);
+                if (sessionId === this.modalSessionId) this.resetForm();
+            }
+
+            this.app.hmiNotif?.showToast?.(
+                isEditing ? 'Rész-tétel frissítve!' : 'Új rész-tétel rögzítve!',
+                'success'
+            );
+            this.app.setSystemStatus?.('Adatok sikeresen mentve', false);
+            return true;
+        } catch (error) {
+            console.error('[CellModal] Hiba a rész-tétel mentésekor:', error);
+            const persistedEntry = entryData?.id
+                ? this.app.entries.entries.find(e => String(e.id) === String(entryData.id))
+                : null;
+            if (persistedEntry && sessionId === this.modalSessionId) {
+                this.editingEntryId = persistedEntry.id;
+            }
+            if (persistedEntry) this.app.updateReactStore?.();
+
+            this.app.hmiNotif?.showToast?.(
+                'A rész-tétel mentése vagy szinkronizálása sikertelen. Az adat helyi mentése ellenőrizve; próbálja újra.',
+                'error'
+            );
+            this.app.setSystemStatus?.('Mentési hiba történt', true);
+            return false;
+        } finally {
+            this.saveInFlight = false;
         }
-
-        await this.app.entries.saveEntry(entryData);
-        await this.app.entries.load();
-
-        this.resetForm();
-        this.refreshList();
-        
-        // Fő táblázat és összegzés frissítése
-        this.app.updateReactStore?.();
-        
-        // Státusz frissítése a láblécben
-        this.app.setSystemStatus?.('Adatok sikeresen mentve', false);
     }
 
     _normalizeColor(color) {
@@ -354,6 +366,7 @@ export class CellModalController {
      * Modal bezárása
      */
     close() {
+        this.modalSessionId += 1;
         this._cleanupEvents();
         document.getElementById('costAppCellEditorRoot')
             ?.dispatchEvent(new CustomEvent('cell-editor-close'));
