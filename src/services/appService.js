@@ -160,6 +160,21 @@ export const appService = {
         controller?.refreshList?.();
     },
 
+    async saveCellModal() {
+        const controller = appInstance?.cellModal;
+        if (typeof controller?.save !== 'function') return false;
+        return await controller.save();
+    },
+
+    closeCellModal() {
+        const controller = appInstance?.cellModal;
+        if (typeof controller?.close === 'function') {
+            controller.close();
+        } else {
+            this.closeModal('cellEditorModal');
+        }
+    },
+
     openModal(modalId) {
         if (appInstance?.modalManager?.open) {
             appInstance.modalManager.open(modalId);
