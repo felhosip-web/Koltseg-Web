@@ -37,6 +37,117 @@ function setupEnvironment() {
     return dom;
 }
 
+test('Cell modal save — retry after sync failure reuses the already persisted entry ID', async () => {
+    const dom = setupEnvironment();
+    const db = new Database();
+    db._enableMockDb();
+    let pushCalls = 0;
+    const entries = new EntryManager(db, {
+        push: async () => {
+            pushCalls += 1;
+            if (pushCalls === 1) throw new Error('simulated sync failure after local persistence');
+        }
+    });
+    const app = {
+        db, entries, config: { primaryCurrency: 'HUF' },
+        hmiNotif: { showToast: () => {} }, updateReactStore: () => {}, setSystemStatus: () => {}
+    };
+    const controller = new CellModalController(app);
+    controller.currentCellBaseKey = 'retry_category_2026-08';
+    controller.currentExplicitItemId = 'retry_category';
+    controller.currentExplicitMonth = '2026-08';
+    document.getElementById('cellAmountInput').value = '1200';
+
+    assert.equal(await controller.save(), false);
+    assert.equal(entries.entries.length, 1, 'Local record was committed exactly once');
+    const persistedId = entries.entries[0].id;
+    assert.equal(controller.editingEntryId, persistedId, 'Retry state retains the committed record identity');
+
+    document.getElementById('cellAmountInput').value = '1500';
+    assert.equal(await controller.save(), true);
+    assert.equal(entries.entries.length, 1, 'Retry updates rather than duplicates the record');
+    assert.equal(entries.entries[0].id, persistedId);
+    assert.equal(entries.entries[0].amount, 1500);
+    assert.equal(pushCalls, 2);
+    dom.window.close();
+});
+
+test('Cell modal save — completion from an old session does not reset a newly opened form', async () => {
+    const dom = setupEnvironment();
+    globalThis.CustomEvent = dom.window.CustomEvent;
+    const db = new Database();
+    db._enableMockDb();
+    let releaseSync;
+    const syncGate = new Promise(resolve => { releaseSync = resolve; });
+    const entries = new EntryManager(db, { push: async () => await syncGate });
+    const app = {
+        db, entries, config: { primaryCurrency: 'HUF' },
+        hmiNotif: { showToast: () => {} }, updateReactStore: () => {}, setSystemStatus: () => {}
+    };
+    const controller = new CellModalController(app);
+    const firstCell = document.createElement('td');
+    firstCell.setAttribute('data-cellbasekey', 'first_category_2026-08');
+    firstCell.setAttribute('data-itemid', 'first_category');
+    firstCell.setAttribute('data-month', '2026-08');
+    const secondCell = document.createElement('td');
+    secondCell.setAttribute('data-cellbasekey', 'second_category_2026-09');
+    secondCell.setAttribute('data-itemid', 'second_category');
+    secondCell.setAttribute('data-month', '2026-09');
+
+    controller.open(firstCell);
+    document.getElementById('cellAmountInput').value = '1000';
+    const savePromise = controller.save();
+    while (!releaseSync || entries.entries.length === 0) {
+        await new Promise(resolve => setTimeout(resolve, 0));
+    }
+
+    controller.open(secondCell);
+    document.getElementById('cellAmountInput').value = '9000';
+    releaseSync();
+    assert.equal(await savePromise, true);
+
+    assert.equal(document.getElementById('cellAmountInput').value, '9000');
+    assert.equal(controller.currentCellBaseKey, 'second_category_2026-09');
+    assert.equal(controller.editingEntryId, null);
+    assert.equal(entries.entries.length, 1);
+    assert.equal(entries.entries[0].itemId, 'first_category');
+    dom.window.close();
+});
+
+test('Cell modal save — concurrent calls are rejected before a second persistence begins', async () => {
+    const dom = setupEnvironment();
+    const db = new Database();
+    db._enableMockDb();
+    let releaseSync;
+    let pushCalls = 0;
+    const syncGate = new Promise(resolve => { releaseSync = resolve; });
+    const entries = new EntryManager(db, {
+        push: async () => {
+            pushCalls += 1;
+            await syncGate;
+        }
+    });
+    const app = {
+        db, entries, config: { primaryCurrency: 'HUF' },
+        hmiNotif: { showToast: () => {} }, updateReactStore: () => {}, setSystemStatus: () => {}
+    };
+    const controller = new CellModalController(app);
+    controller.currentCellBaseKey = 'guard_category_2026-08';
+    controller.currentExplicitItemId = 'guard_category';
+    controller.currentExplicitMonth = '2026-08';
+    document.getElementById('cellAmountInput').value = '2200';
+
+    const firstSave = controller.save();
+    while (pushCalls === 0) await new Promise(resolve => setTimeout(resolve, 0));
+    assert.equal(await controller.save(), false);
+    assert.equal(pushCalls, 1, 'Only one sync/persistence operation was started');
+
+    releaseSync();
+    assert.equal(await firstSave, true);
+    assert.equal(entries.entries.length, 1);
+    dom.window.close();
+});
+
 test('A. Underscore-containing item ID — saving sub-entry preserves exact itemId and month', async () => {
     const dom = setupEnvironment();
     const db = new Database();
