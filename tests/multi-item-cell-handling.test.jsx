@@ -37,6 +37,306 @@ function setupEnvironment() {
     return dom;
 }
 
+
+test('Cell modal React integration — save button persists once, shows pending state, and both close buttons work', async () => {
+    const dom = setupEnvironment();
+    globalThis.CustomEvent = dom.window.CustomEvent;
+    const db = new Database('CellModalUiIntegration_' + Date.now(), 12);
+    await db.connect();
+    assert.equal(db.isMock, undefined, 'Integration test uses real IndexedDB');
+
+    let releaseSync;
+    let syncCalls = 0;
+    const syncGate = new Promise(resolve => { releaseSync = resolve; });
+    const entries = new EntryManager(db, {
+        push: async () => {
+            syncCalls += 1;
+            await syncGate;
+        }
+    });
+    const [{ createRoot }, { default: CellEditorModal }, { useAppStore }, { appService }] = await Promise.all([
+        import('react-dom/client'),
+        import('../src/components/CellEditorModal.jsx'),
+        import('../src/store/useAppStore.js'),
+        import('../src/services/appService.js')
+    ]);
+    const toastEvents = [];
+    const app = {
+        db,
+        entries,
+        config: { primaryCurrency: 'HUF', eurRate: 400 },
+        hmiNotif: { showToast: (message, type) => toastEvents.push({ message, type }) },
+        updateReactStore: () => useAppStore.getState().setSnapshot({
+            items: [{ id: 'ui_category', name: 'UI integrációs kategória' }],
+            months: ['2026-08'],
+            entries: entries.entries.slice(),
+            eurRate: 400
+        }),
+        setSystemStatus: () => {}
+    };
+    const controller = new CellModalController(app);
+    app.cellModal = controller;
+    appService.bind(app);
+    const modalRoot = createRoot(document.getElementById('costAppCellEditorRoot'));
+    const { act } = React;
+
+    try {
+        await act(async () => modalRoot.render(React.createElement(CellEditorModal)));
+        const cell = document.createElement('td');
+        cell.setAttribute('data-cellbasekey', 'ui_category_2026-08');
+        cell.setAttribute('data-itemid', 'ui_category');
+        cell.setAttribute('data-month', '2026-08');
+
+        await act(async () => {
+            controller.open(cell);
+            await new Promise(resolve => setTimeout(resolve, 0));
+        });
+        document.getElementById('cellAmountInput').value = '12345';
+        document.getElementById('cellNoteInput').value = 'React gomb integrációs teszt';
+
+        await act(async () => {
+            document.getElementById('btnSaveCellModal').click();
+            await new Promise(resolve => setTimeout(resolve, 0));
+        });
+        const saveButton = document.getElementById('btnSaveCellModal');
+        assert.equal(saveButton.disabled, true, 'Save button is disabled while persistence/sync is pending');
+        assert.match(saveButton.textContent, /Mentés/);
+        saveButton.click();
+        assert.equal(syncCalls, 1, 'Rapid second click does not start another save');
+
+        releaseSync();
+        await act(async () => {
+            await new Promise(resolve => setTimeout(resolve, 0));
+            await new Promise(resolve => setTimeout(resolve, 0));
+        });
+
+        const persisted = await db.getByCellKey('ui_category_2026-08');
+        assert.equal(persisted.length, 1);
+        assert.equal(persisted[0].amount, 12345);
+        assert.equal(persisted[0].note, 'React gomb integrációs teszt');
+        assert.equal(entries.entries.length, 1);
+        assert.equal(useAppStore.getState().entries.length, 1);
+        assert.ok(toastEvents.some(event => event.type === 'success'));
+
+        await act(async () => document.getElementById('btnCloseCellModalX').click());
+        assert.ok(document.getElementById('cellEditorModal').classList.contains('hidden'));
+
+        await act(async () => {
+            controller.open(cell);
+            await new Promise(resolve => setTimeout(resolve, 0));
+        });
+        await act(async () => document.getElementById('btnCancelCellModal').click());
+        assert.ok(document.getElementById('cellEditorModal').classList.contains('hidden'));
+    } finally {
+        releaseSync?.();
+        await act(async () => modalRoot.unmount());
+        appService.unbind();
+        db.db?.close();
+        dom.window.close();
+    }
+});
+
+
+test('Cell modal save — failed sync does not replace the ID of a newly selected entry', async () => {
+    const dom = setupEnvironment();
+    const db = new Database();
+    db._enableMockDb();
+    let rejectSync;
+    const syncGate = new Promise((_, reject) => { rejectSync = reject; });
+    const entries = new EntryManager(db, { push: async () => await syncGate });
+    await db.save('entries', {
+        id: 'entry-A', itemId: 'revision_category', month: '2026-08',
+        cellKey: 'revision_category_2026-08_A', amount: 1000, currency: 'HUF',
+        paymentMethod: 'Kártya', note: 'A', timestamp: new Date().toISOString()
+    });
+    await db.save('entries', {
+        id: 'entry-B', itemId: 'revision_category', month: '2026-08',
+        cellKey: 'revision_category_2026-08_B', amount: 2000, currency: 'HUF',
+        paymentMethod: 'Kártya', note: 'B', timestamp: new Date().toISOString()
+    });
+    await entries.load();
+    const app = {
+        db, entries, config: { primaryCurrency: 'HUF' },
+        hmiNotif: { showToast: () => {} }, updateReactStore: () => {}, setSystemStatus: () => {}
+    };
+    const controller = new CellModalController(app);
+    controller.currentCellBaseKey = 'revision_category_2026-08';
+    controller.currentExplicitItemId = 'revision_category';
+    controller.currentExplicitMonth = '2026-08';
+
+    controller.editEntry('entry-A');
+    document.getElementById('cellAmountInput').value = '1100';
+    const saveA = controller.save();
+    while (!rejectSync || entries.entries.find(e => e.id === 'entry-A')?.amount !== 1100) {
+        await new Promise(resolve => setTimeout(resolve, 0));
+    }
+
+    controller.editEntry('entry-B');
+    document.getElementById('cellAmountInput').value = '2200';
+    rejectSync(new Error('simulated cloud failure'));
+    assert.equal(await saveA, false);
+    assert.equal(controller.editingEntryId, 'entry-B', 'A failed save must not restore A over the selected B editor');
+    assert.equal(document.getElementById('cellAmountInput').value, '2200', 'B form fields remain intact');
+
+    // Retry B using a successful sync and verify A is not overwritten.
+    entries.syncService.push = async () => {};
+    assert.equal(await controller.save(), true);
+    assert.equal(entries.entries.find(e => e.id === 'entry-A').amount, 1100);
+    assert.equal(entries.entries.find(e => e.id === 'entry-B').amount, 2200);
+    assert.equal(entries.entries.length, 2);
+    dom.window.close();
+});
+
+test('CloudSync upsert — aborts a stalled Supabase write at the configured deadline', async () => {
+    const { CloudSync } = await import('../js/oop-core.js');
+    const config = {
+        useSupabase: false,
+        requireSupabaseAuth: false,
+        supabaseConfig: null
+    };
+    const cloud = new CloudSync(config);
+    cloud.config.useSupabase = true;
+    cloud.upsertTimeoutMs = 15;
+
+    let observedSignal;
+    let abortObserved = false;
+    cloud.client = {
+        from: () => ({
+            upsert: () => ({
+                abortSignal(signal) {
+                    observedSignal = signal;
+                    return new Promise((resolve, reject) => {
+                        signal.addEventListener('abort', () => {
+                            abortObserved = true;
+                            const error = new Error('request aborted');
+                            error.name = 'AbortError';
+                            reject(error);
+                        }, { once: true });
+                    });
+                }
+            })
+        })
+    };
+
+    await assert.rejects(
+        cloud.upsert('entries', { id: 'timeout-entry', amount: 1 }),
+        error => error.code === 'CELL_SYNC_TIMEOUT'
+    );
+    assert.ok(observedSignal instanceof AbortSignal);
+    assert.equal(abortObserved, true, 'Underlying PostgREST request receives abort');
+});
+
+test('Cell modal save — retry after sync failure reuses the already persisted entry ID', async () => {
+    const dom = setupEnvironment();
+    const db = new Database();
+    db._enableMockDb();
+    let pushCalls = 0;
+    const entries = new EntryManager(db, {
+        push: async () => {
+            pushCalls += 1;
+            if (pushCalls === 1) throw new Error('simulated sync failure after local persistence');
+        }
+    });
+    const app = {
+        db, entries, config: { primaryCurrency: 'HUF' },
+        hmiNotif: { showToast: () => {} }, updateReactStore: () => {}, setSystemStatus: () => {}
+    };
+    const controller = new CellModalController(app);
+    controller.currentCellBaseKey = 'retry_category_2026-08';
+    controller.currentExplicitItemId = 'retry_category';
+    controller.currentExplicitMonth = '2026-08';
+    document.getElementById('cellAmountInput').value = '1200';
+
+    assert.equal(await controller.save(), false);
+    assert.equal(entries.entries.length, 1, 'Local record was committed exactly once');
+    const persistedId = entries.entries[0].id;
+    assert.equal(controller.editingEntryId, persistedId, 'Retry state retains the committed record identity');
+
+    document.getElementById('cellAmountInput').value = '1500';
+    assert.equal(await controller.save(), true);
+    assert.equal(entries.entries.length, 1, 'Retry updates rather than duplicates the record');
+    assert.equal(entries.entries[0].id, persistedId);
+    assert.equal(entries.entries[0].amount, 1500);
+    assert.equal(pushCalls, 2);
+    dom.window.close();
+});
+
+test('Cell modal save — completion from an old session does not reset a newly opened form', async () => {
+    const dom = setupEnvironment();
+    globalThis.CustomEvent = dom.window.CustomEvent;
+    const db = new Database();
+    db._enableMockDb();
+    let releaseSync;
+    const syncGate = new Promise(resolve => { releaseSync = resolve; });
+    const entries = new EntryManager(db, { push: async () => await syncGate });
+    const app = {
+        db, entries, config: { primaryCurrency: 'HUF' },
+        hmiNotif: { showToast: () => {} }, updateReactStore: () => {}, setSystemStatus: () => {}
+    };
+    const controller = new CellModalController(app);
+    const firstCell = document.createElement('td');
+    firstCell.setAttribute('data-cellbasekey', 'first_category_2026-08');
+    firstCell.setAttribute('data-itemid', 'first_category');
+    firstCell.setAttribute('data-month', '2026-08');
+    const secondCell = document.createElement('td');
+    secondCell.setAttribute('data-cellbasekey', 'second_category_2026-09');
+    secondCell.setAttribute('data-itemid', 'second_category');
+    secondCell.setAttribute('data-month', '2026-09');
+
+    controller.open(firstCell);
+    document.getElementById('cellAmountInput').value = '1000';
+    const savePromise = controller.save();
+    while (!releaseSync || entries.entries.length === 0) {
+        await new Promise(resolve => setTimeout(resolve, 0));
+    }
+
+    controller.open(secondCell);
+    document.getElementById('cellAmountInput').value = '9000';
+    releaseSync();
+    assert.equal(await savePromise, true);
+
+    assert.equal(document.getElementById('cellAmountInput').value, '9000');
+    assert.equal(controller.currentCellBaseKey, 'second_category_2026-09');
+    assert.equal(controller.editingEntryId, null);
+    assert.equal(entries.entries.length, 1);
+    assert.equal(entries.entries[0].itemId, 'first_category');
+    dom.window.close();
+});
+
+test('Cell modal save — concurrent calls are rejected before a second persistence begins', async () => {
+    const dom = setupEnvironment();
+    const db = new Database();
+    db._enableMockDb();
+    let releaseSync;
+    let pushCalls = 0;
+    const syncGate = new Promise(resolve => { releaseSync = resolve; });
+    const entries = new EntryManager(db, {
+        push: async () => {
+            pushCalls += 1;
+            await syncGate;
+        }
+    });
+    const app = {
+        db, entries, config: { primaryCurrency: 'HUF' },
+        hmiNotif: { showToast: () => {} }, updateReactStore: () => {}, setSystemStatus: () => {}
+    };
+    const controller = new CellModalController(app);
+    controller.currentCellBaseKey = 'guard_category_2026-08';
+    controller.currentExplicitItemId = 'guard_category';
+    controller.currentExplicitMonth = '2026-08';
+    document.getElementById('cellAmountInput').value = '2200';
+
+    const firstSave = controller.save();
+    while (pushCalls === 0) await new Promise(resolve => setTimeout(resolve, 0));
+    assert.equal(await controller.save(), false);
+    assert.equal(pushCalls, 1, 'Only one sync/persistence operation was started');
+
+    releaseSync();
+    assert.equal(await firstSave, true);
+    assert.equal(entries.entries.length, 1);
+    dom.window.close();
+});
+
 test('A. Underscore-containing item ID — saving sub-entry preserves exact itemId and month', async () => {
     const dom = setupEnvironment();
     const db = new Database();
