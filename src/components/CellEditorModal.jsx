@@ -161,7 +161,7 @@ export default function CellEditorModal() {
                         className="flex-1 py-4 bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-60 disabled:cursor-wait transition text-center font-black uppercase tracking-wider shadow-inner flex items-center justify-center gap-2">
                         {isSaving
                             ? <><i className="fas fa-spinner fa-spin"></i> Mentés...</>
-                            : <><i className="fas fa-plus-circle"></i> Tétel Hozzáadása</>}
+                            : <><i className="fas fa-save"></i> Tétel mentése</>}
                     </button>
                 </div>
             </div>
