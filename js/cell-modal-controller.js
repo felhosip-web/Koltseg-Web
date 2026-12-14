@@ -17,6 +17,7 @@ export class CellModalController {
         this.selectedColor = 'transparent';
         this.editingEntryId = null;       // Szerkesztés esetén az aktuális entry ID
         this.modalSessionId = 0;
+        this.editorRevision = 0;
         this.saveInFlight = false;
 
         // Event listener-ek tisztításához (memory leak megelőzés)
@@ -28,6 +29,7 @@ export class CellModalController {
      */
     open(cellElement) {
         this.modalSessionId += 1;
+        this.editorRevision += 1;
         this.currentCellBaseKey = cellElement.getAttribute('data-cellbasekey');
         this.currentExplicitItemId = cellElement.getAttribute('data-itemid') || null;
         this.currentExplicitMonth = cellElement.getAttribute('data-month') || null;
@@ -45,6 +47,7 @@ export class CellModalController {
      * Űrlap alaphelyzetbe állítása (új tételhez)
      */
     resetForm() {
+        this.editorRevision += 1;
         this.editingEntryId = null;
         
         const defaultCurrency = resolveDefaultCurrency(null, this.app.config?.primaryCurrency);
@@ -198,6 +201,7 @@ export class CellModalController {
         const entry = this.app.entries.entries.find(ent => String(ent.id) === String(id));
         if (!entry) return;
 
+        this.editorRevision += 1;
         this.editingEntryId = entry.id;
 
         document.getElementById('cellAmountInput').value = entry.amount;
@@ -262,6 +266,7 @@ export class CellModalController {
         this.saveInFlight = true;
 
         const sessionId = this.modalSessionId;
+        const editorRevision = this.editorRevision;
         const cellBaseKey = this.currentCellBaseKey;
         let entryData = null;
 
@@ -318,7 +323,7 @@ export class CellModalController {
 
             if (sessionId === this.modalSessionId) {
                 await this.refreshList(cellBaseKey, sessionId);
-                if (sessionId === this.modalSessionId) this.resetForm();
+                if (sessionId === this.modalSessionId && editorRevision === this.editorRevision) this.resetForm();
             }
 
             this.app.hmiNotif?.showToast?.(
@@ -332,7 +337,7 @@ export class CellModalController {
             const persistedEntry = entryData?.id
                 ? this.app.entries.entries.find(e => String(e.id) === String(entryData.id))
                 : null;
-            if (persistedEntry && sessionId === this.modalSessionId) {
+            if (persistedEntry && sessionId === this.modalSessionId && editorRevision === this.editorRevision) {
                 this.editingEntryId = persistedEntry.id;
             }
             if (persistedEntry) this.app.updateReactStore?.();
