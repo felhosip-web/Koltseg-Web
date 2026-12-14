@@ -136,6 +136,96 @@ test('Cell modal React integration — save button persists once, shows pending 
     }
 });
 
+
+test('Cell modal save — failed sync does not replace the ID of a newly selected entry', async () => {
+    const dom = setupEnvironment();
+    const db = new Database();
+    db._enableMockDb();
+    let rejectSync;
+    const syncGate = new Promise((_, reject) => { rejectSync = reject; });
+    const entries = new EntryManager(db, { push: async () => await syncGate });
+    const entryA = await db.save('entries', {
+        id: 'entry-A', itemId: 'revision_category', month: '2026-08',
+        cellKey: 'revision_category_2026-08_A', amount: 1000, currency: 'HUF',
+        paymentMethod: 'Kártya', note: 'A', timestamp: new Date().toISOString()
+    });
+    const entryB = await db.save('entries', {
+        id: 'entry-B', itemId: 'revision_category', month: '2026-08',
+        cellKey: 'revision_category_2026-08_B', amount: 2000, currency: 'HUF',
+        paymentMethod: 'Kártya', note: 'B', timestamp: new Date().toISOString()
+    });
+    await entries.load();
+    const app = {
+        db, entries, config: { primaryCurrency: 'HUF' },
+        hmiNotif: { showToast: () => {} }, updateReactStore: () => {}, setSystemStatus: () => {}
+    };
+    const controller = new CellModalController(app);
+    controller.currentCellBaseKey = 'revision_category_2026-08';
+    controller.currentExplicitItemId = 'revision_category';
+    controller.currentExplicitMonth = '2026-08';
+
+    controller.editEntry(entryA.id);
+    document.getElementById('cellAmountInput').value = '1100';
+    const saveA = controller.save();
+    while (!rejectSync || entries.entries.find(e => e.id === entryA.id)?.amount !== 1100) {
+        await new Promise(resolve => setTimeout(resolve, 0));
+    }
+
+    controller.editEntry(entryB.id);
+    document.getElementById('cellAmountInput').value = '2200';
+    rejectSync(new Error('simulated cloud failure'));
+    assert.equal(await saveA, false);
+    assert.equal(controller.editingEntryId, entryB.id, 'A failed save must not restore A over the selected B editor');
+    assert.equal(document.getElementById('cellAmountInput').value, '2200', 'B form fields remain intact');
+
+    // Retry B using a successful sync and verify A is not overwritten.
+    entries.syncService.push = async () => {};
+    assert.equal(await controller.save(), true);
+    assert.equal(entries.entries.find(e => e.id === entryA.id).amount, 1100);
+    assert.equal(entries.entries.find(e => e.id === entryB.id).amount, 2200);
+    assert.equal(entries.entries.length, 2);
+    dom.window.close();
+});
+
+test('CloudSync upsert — aborts a stalled Supabase write at the configured deadline', async () => {
+    const { CloudSync } = await import('../js/oop-core.js');
+    const config = {
+        useSupabase: false,
+        requireSupabaseAuth: false,
+        supabaseConfig: null
+    };
+    const cloud = new CloudSync(config);
+    cloud.config.useSupabase = true;
+    cloud.upsertTimeoutMs = 15;
+
+    let observedSignal;
+    let abortObserved = false;
+    cloud.client = {
+        from: () => ({
+            upsert: () => ({
+                abortSignal(signal) {
+                    observedSignal = signal;
+                    return new Promise((resolve, reject) => {
+                        signal.addEventListener('abort', () => {
+                            abortObserved = true;
+                            const error = new Error('request aborted');
+                            error.name = 'AbortError';
+                            reject(error);
+                        }, { once: true });
+                    });
+                }
+            })
+        })
+    };
+
+    await assert.rejects(
+        cloud.upsert('entries', { id: 'timeout-entry', amount: 1 }),
+        error => error.code === 'CELL_SYNC_TIMEOUT'
+    );
+    assert.ok(observedSignal instanceof AbortSignal);
+    assert.equal(abortObserved, true, 'Underlying PostgREST request receives abort');
+});
+
 test('Cell modal save — retry after sync failure reuses the already persisted entry ID', async () => {
     const dom = setupEnvironment();
     const db = new Database();
