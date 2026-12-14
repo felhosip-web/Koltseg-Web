@@ -1,3 +1,4 @@
+import { isValidStrictIso8601 } from './utils/work-validation.js';
 import { OWNER_USER_ID } from './supabase-owner.js';
 // js/oop-core.js - OOP HMI Core Infrastruktúra v5.0 (UUID-alapú IndexedDB)
 import { generateUUID } from './uuid-utils.js';
@@ -627,30 +628,29 @@ export class Database {
     async delete(storeName, key) {
         const syncService = this.syncService;
         const isMuted = syncService?.isMuted || syncService?.service?.isMuted;
+        let deletedAt = null;
 
-        // Track deletion in tombstone table
+        // Tombstone persistence must succeed before the local row can be removed.
         if (storeName !== 'deleted_records' && !isMuted) {
-            try {
-                const deletedRecord = {
-                    id: generateUUID(),
-                    record_id: String(key),
-                    table_name: storeName,
-                    deleted_at: new Date().toISOString(),
-                    updated_at: new Date().toISOString()
-                };
-                await this.save('deleted_records', deletedRecord);
-                
-                // Track in Sync Queue
-                if (syncService) {
-                    const customKey = storeName === 'months' ? 'month' : 'id';
-                    const payload = storeName === 'months' ? { month: key } : { id: key };
-                    syncService.addToQueue('delete', payload, storeName, 'high', customKey);
-                }
-            } catch (err) {
-                console.warn('[DB] Hiba a törlés naplózásakor:', err);
+            deletedAt = new Date().toISOString();
+            const deletedRecord = {
+                id: generateUUID(),
+                record_id: String(key),
+                table_name: storeName,
+                deleted_at: deletedAt,
+                updated_at: deletedAt
+            };
+            await this.save('deleted_records', deletedRecord);
+
+            if (syncService) {
+                const customKey = storeName === 'months' ? 'month' : 'id';
+                const payload = storeName === 'months' ? { month: key } : { id: key };
+                syncService.addToQueue('delete', payload, storeName, 'high', customKey, deletedAt);
             }
         }
-        return this._directDelete(storeName, key);
+
+        await this._directDelete(storeName, key);
+        return deletedAt;
     }
 
     async deleteItemWithEntries(itemId) {
@@ -664,12 +664,13 @@ export class Database {
                 const isMuted = syncService?.isMuted || syncService?.service?.isMuted;
                 if (!isMuted && this.mockStore['deleted_records']) {
                     const recId = generateUUID();
+                    const deletedAt = new Date().toISOString();
                     this.mockStore['deleted_records'][recId] = {
                         id: recId,
                         record_id: String(itemId),
                         table_name: 'items',
-                        deleted_at: new Date().toISOString(),
-                        updated_at: new Date().toISOString()
+                        deleted_at: deletedAt,
+                        updated_at: deletedAt
                     };
                 }
                 if (this.mockStore['entries']) {
@@ -681,12 +682,13 @@ export class Database {
                         delete this.mockStore['entries'][e.id];
                         if (!isMuted && this.mockStore['deleted_records']) {
                             const recId = generateUUID();
+                            const deletedAt = new Date().toISOString();
                             this.mockStore['deleted_records'][recId] = {
                                 id: recId,
                                 record_id: String(e.id),
                                 table_name: 'entries',
-                                deleted_at: new Date().toISOString(),
-                                updated_at: new Date().toISOString()
+                                deleted_at: deletedAt,
+                                updated_at: deletedAt
                             };
                         }
                     });
@@ -706,12 +708,13 @@ export class Database {
                 const syncService = this.syncService;
                 const isMuted = syncService?.isMuted || syncService?.service?.isMuted;
                 if (!isMuted) {
+                    const deletedAt = new Date().toISOString();
                     deletedStore.put({
                         id: generateUUID(),
                         record_id: String(itemId),
                         table_name: 'items',
-                        deleted_at: new Date().toISOString(),
-                        updated_at: new Date().toISOString()
+                        deleted_at: deletedAt,
+                        updated_at: deletedAt
                     });
                 }
 
@@ -728,12 +731,13 @@ export class Database {
 
                             // Tombstone rögzítése
                             if (!isMuted) {
+                                const deletedAt = new Date().toISOString();
                                 const deletedRecord = {
                                     id: generateUUID(),
                                     record_id: String(entry.id),
                                     table_name: 'entries',
-                                    deleted_at: new Date().toISOString(),
-                                    updated_at: new Date().toISOString()
+                                    deleted_at: deletedAt,
+                                    updated_at: deletedAt
                                 };
                                 deletedStore.put(deletedRecord);
                             }
@@ -985,6 +989,14 @@ export class ItemManager {
     async delete(id) {
         try {
             await this.db.deleteItemWithEntries(id);
+            const deletionTombstones = await this.db.getAll('deleted_records');
+            const getDeletionTimestamp = (table, recordId) => {
+                const matches = deletionTombstones
+                    .filter(record => record.table_name === table && String(record.record_id) === String(recordId))
+                    .map(record => record.deleted_at)
+                    .filter(timestamp => isValidStrictIso8601(timestamp));
+                return matches.sort((a, b) => this.syncService?._compareIsoTimestamps(b, a) ?? (Date.parse(b) - Date.parse(a)))[0] || null;
+            };
             this.items = this.items.filter(i => i.id !== id);
 
             const entries = this.entryManager?.entries || [];
@@ -1016,9 +1028,9 @@ export class ItemManager {
             }
 
             // Push changes
-            await this.syncService.push('items', id, true);
+            await this.syncService.push('items', id, true, 'id', false, getDeletionTimestamp('items', id));
             for (const entry of entriesToDel) {
-                await this.syncService.push('entries', entry.id, true);
+                await this.syncService.push('entries', entry.id, true, 'id', false, getDeletionTimestamp('entries', entry.id));
 
                 // Track in tombstone (már a db.deleteItemWithEntries kezeli belül)
             }
@@ -1036,11 +1048,13 @@ export class MonthManager {
         this.db = db; 
         this.syncService = syncService;
         this.months = [];
+        this.monthRecords = [];
     }
     
     async load() { 
         try {
             const data = await this.db.getAll('months');
+            this.monthRecords = data.map(record => ({ ...record }));
             this.months = data.map(m => m.month).sort();
         } catch (e) {
             console.error('[MonthManager] Betöltési hiba:', e);
@@ -1056,6 +1070,7 @@ export class MonthManager {
             const newMonths = [...this.months, month];
             newMonths.sort();
             this.months = newMonths;
+            this.monthRecords = [...this.monthRecords.filter(record => record.month !== month), data];
             await this.syncService.push('months', data, false, 'month');
         } catch (e) {
             console.error('[MonthManager] Mentési hiba:', e);
@@ -1068,6 +1083,7 @@ export class MonthManager {
         try {
             await this.db.delete('months', month);
             this.months = this.months.filter(m => m !== month);
+            this.monthRecords = this.monthRecords.filter(record => record.month !== month);
             await this.syncService.push('months', month, true, 'month');
         } catch (e) {
             console.error('[MonthManager] Törlési hiba:', e);
@@ -1659,6 +1675,24 @@ export class CloudSync {
     }
 
     /**
+     * Fetch only one row for delete verification instead of downloading a full table.
+     * Returns an array to keep the SyncService caller contract consistent with pull().
+     */
+    async pullByKey(storeName, keyField, keyValue) {
+        if (!this.client || !this.config.useSupabase) return [];
+        if (!['id', 'month'].includes(keyField)) {
+            throw new Error(`Unsupported cloud lookup key: ${keyField}`);
+        }
+        await this.assertAuthenticated();
+        const { data, error } = await this.client
+            .from(storeName)
+            .select('*')
+            .eq(keyField, keyValue);
+        if (error) throw error;
+        return data || [];
+    }
+
+    /**
      * Pull minden táblából
      */
     async pullAll() {
@@ -1962,7 +1996,7 @@ export class IncomingManager {
             await this.db.delete('incomings', entry.id);
         }
         this.incomings = [];
-        await this.syncService.push('incomings', 'all', true, 'bulk');
+        // Each Database.delete() above already created its own timestamped tombstone and queue item.
     }
 
     /**
