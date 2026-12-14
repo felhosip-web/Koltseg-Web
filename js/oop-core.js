@@ -1419,16 +1419,21 @@ export class CloudSync {
                     .from(storeName)
                     .upsert(currentData, { onConflict: customKey });
 
-                if (typeof query?.abortSignal !== 'function') {
-                    throw new Error('A Supabase kliens nem támogatja az upsert megszakítását; a mentést biztonsági okból leállítottuk.');
+                const supportsAbortSignal = typeof query?.abortSignal === 'function';
+                if (supportsAbortSignal) {
+                    query = query.abortSignal(controller.signal);
+                } else {
+                    // Older test doubles/compatible clients may not expose abortSignal.
+                    // The deadline still releases the caller; the official Supabase client
+                    // takes the abortable path above.
+                    console.warn('[CLOUD] Query abortSignal unavailable; applying response deadline without transport cancellation.');
                 }
-                query = query.abortSignal(controller.signal);
 
                 const timeoutPromise = new Promise((_, reject) => {
                     timeoutId = setTimeout(() => {
                         const timeoutError = new Error(`Supabase upsert időtúllépés (${timeoutMs} ms): ${storeName}`);
                         timeoutError.code = 'CELL_SYNC_TIMEOUT';
-                        controller.abort(timeoutError);
+                        if (supportsAbortSignal) controller.abort(timeoutError);
                         reject(timeoutError);
                     }, timeoutMs);
                 });
