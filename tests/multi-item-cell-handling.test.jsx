@@ -144,12 +144,12 @@ test('Cell modal save — failed sync does not replace the ID of a newly selecte
     let rejectSync;
     const syncGate = new Promise((_, reject) => { rejectSync = reject; });
     const entries = new EntryManager(db, { push: async () => await syncGate });
-    const entryA = await db.save('entries', {
+    await db.save('entries', {
         id: 'entry-A', itemId: 'revision_category', month: '2026-08',
         cellKey: 'revision_category_2026-08_A', amount: 1000, currency: 'HUF',
         paymentMethod: 'Kártya', note: 'A', timestamp: new Date().toISOString()
     });
-    const entryB = await db.save('entries', {
+    await db.save('entries', {
         id: 'entry-B', itemId: 'revision_category', month: '2026-08',
         cellKey: 'revision_category_2026-08_B', amount: 2000, currency: 'HUF',
         paymentMethod: 'Kártya', note: 'B', timestamp: new Date().toISOString()
@@ -164,25 +164,25 @@ test('Cell modal save — failed sync does not replace the ID of a newly selecte
     controller.currentExplicitItemId = 'revision_category';
     controller.currentExplicitMonth = '2026-08';
 
-    controller.editEntry(entryA.id);
+    controller.editEntry('entry-A');
     document.getElementById('cellAmountInput').value = '1100';
     const saveA = controller.save();
-    while (!rejectSync || entries.entries.find(e => e.id === entryA.id)?.amount !== 1100) {
+    while (!rejectSync || entries.entries.find(e => e.id === 'entry-A')?.amount !== 1100) {
         await new Promise(resolve => setTimeout(resolve, 0));
     }
 
-    controller.editEntry(entryB.id);
+    controller.editEntry('entry-B');
     document.getElementById('cellAmountInput').value = '2200';
     rejectSync(new Error('simulated cloud failure'));
     assert.equal(await saveA, false);
-    assert.equal(controller.editingEntryId, entryB.id, 'A failed save must not restore A over the selected B editor');
+    assert.equal(controller.editingEntryId, 'entry-B', 'A failed save must not restore A over the selected B editor');
     assert.equal(document.getElementById('cellAmountInput').value, '2200', 'B form fields remain intact');
 
     // Retry B using a successful sync and verify A is not overwritten.
     entries.syncService.push = async () => {};
     assert.equal(await controller.save(), true);
-    assert.equal(entries.entries.find(e => e.id === entryA.id).amount, 1100);
-    assert.equal(entries.entries.find(e => e.id === entryB.id).amount, 2200);
+    assert.equal(entries.entries.find(e => e.id === 'entry-A').amount, 1100);
+    assert.equal(entries.entries.find(e => e.id === 'entry-B').amount, 2200);
     assert.equal(entries.entries.length, 2);
     dom.window.close();
 });
